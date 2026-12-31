@@ -95,7 +95,7 @@ Configuration is read from `hero_router`'s encrypted secrets store (shared with 
 
 ### Access Control & Concurrency Rules
 
-- **Local Hero programs and admins** have no rate limits.
+- **Local Hero apps and admins** have no rate limits.
 - **Relayed calls** carrying `x-hero-*` or `x-proxy-*` headers are never granted admin privileges, always enforce caller limits, and receive `401` if only `x-hero-source` is supplied.
 - **Visitors of an `hproxy` door** count as one stranger together: they share one set of limits, whatever their headers say.
 - **Resilience when `hero_db` is offline:** Inference calls continue normally; usage records are simply skipped until `hero_db` returns.
