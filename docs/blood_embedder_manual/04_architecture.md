@@ -11,7 +11,7 @@ Every component lives inside one executable (`hembed`, 2.5 MB) with zero externa
 - Surfaces
   - Binary RPC (rpc_bin.sock)
   - Hero Router JSON-RPC
-  - OpenAI REST (rest.sock)
+  - OpenAI web addresses (domain http, through hproxy)
   - CLI subcommands
   - Embedder happ (hnav)
 - Inference Engine

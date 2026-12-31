@@ -30,17 +30,17 @@ hembed language TEXT                  # Tab-separated "iso_code\tconfidence"
 
 ## Sockets and Network Endpoints
 
-Blood Embedder listens on two Unix domain sockets under `~/hero/var/sockets/local/blood_embedder/`:
+Blood Embedder listens on one Unix domain socket, `~/hero/var/sockets/local/blood_embedder/rpc_bin.sock`. It speaks no HTTP itself: `hero_router` and `hproxy` do that for it.
 
 <!-- mdbooklet:avoid-break-start -->
 | Interface | Address | Protocol & Consumers |
 |---|---|---|
 | Binary RPC | `~/hero/var/sockets/local/blood_embedder/rpc_bin.sock` | Native Hero binary RPC for Blood/Rust services and `hembed` CLI |
 | Hero Router JSON-RPC | `http://127.0.0.1:9988/local/blood_embedder/api/<domain>/rpc` | JSON-RPC 2.0 over `hero_router` for all 7 domains |
-| OpenAI REST | `~/hero/var/sockets/local/blood_embedder/rest.sock` | `POST /v1/embeddings`, `POST /v1/rerank`, `GET /v1/models`, `GET /health.json`, `GET /heroservice.json` |
+| OpenAI web addresses | a name that `hproxy` opens, such as `https://embedder.example.org` | `POST /v1/embeddings`, `POST /v1/rerank`, `GET /v1/models`, `GET /health.json` |
 <!-- mdbooklet:avoid-break-end -->
 
-To wire `hero_router`'s AI provider layer (`ai_embed` and `ai_rerank`) to Blood Embedder, configure an AI connection with endpoint **`service:blood_embedder/rest`** and protocol **`openai`**.
+To wire `hero_router`'s AI provider layer (`ai_embed` and `ai_rerank`) to Blood Embedder, configure an AI connection with endpoint **`service:blood_embedder/rpc_bin`** and protocol **`openai`**.
 
 ### Example: Calling JSON-RPC via `hero_router`
 
@@ -57,11 +57,12 @@ curl -s http://127.0.0.1:9988/local/blood_embedder/api/similarity/rpc \
   }'
 ```
 
-### Example: Calling OpenAI REST over `rest.sock`
+### Example: Calling the OpenAI addresses through `hproxy`
 
 ```bash
-curl -s --unix-socket ~/hero/var/sockets/local/blood_embedder/rest.sock \
-  http://localhost/v1/embeddings \
+hproxy open embedder.example.org blood_embedder
+
+curl -s https://embedder.example.org/v1/embeddings \
   -H 'Content-Type: application/json' \
   -d '{"model": "bekko-a8m", "input": ["Hello world"]}'
 ```
@@ -96,7 +97,7 @@ Configuration is read from `hero_router`'s encrypted secrets store (shared with 
 
 - **Local Hero programs and admins** have no rate limits.
 - **Relayed calls** carrying `x-hero-*` or `x-proxy-*` headers are never granted admin privileges, always enforce caller limits, and receive `401` if only `x-hero-source` is supplied.
-- **REST concurrency cap:** Up to **8** REST requests execute simultaneously and up to **256** wait in queue; requests beyond that receive HTTP **`503`**.
+- **Visitors of an `hproxy` door** count as one stranger together: they share one set of limits, whatever their headers say.
 - **Resilience when `hero_db` is offline:** Inference calls continue normally; usage records are simply skipped until `hero_db` returns.
 
 ## Troubleshooting
@@ -106,7 +107,7 @@ Configuration is read from `hero_router`'s encrypted secrets store (shared with 
 |---|---|---|
 | `Embedder not available ... not on disk yet` (`-32001` / HTTP `503`) | Requested model is still downloading in the background | Check progress on the **Status** / **Models** screen or via `admin.status`, or switch to default `quality = 6` |
 | `quality N is not a quality level` (`-32602`) | Passed a quality outside `1`–`6` | Use `1`..`6`, or omit `quality` to default to `6` |
-| HTTP `415` on `rest.sock` | Missing `Content-Type: application/json` header | Add `-H 'Content-Type: application/json'` |
-| HTTP `503` under heavy load | More than 256 queued REST requests or invalid `HERO_LIMIT_*` secret | Inspect `limits_errors` in `admin.status` and retry with backoff |
+| HTTP `415` on `/v1/...` | Missing `Content-Type: application/json` header | Add `-H 'Content-Type: application/json'` |
+| HTTP `503` for callers from outside | The limits cannot be read from `hero_router`, or a `HERO_LIMIT_*` secret is invalid | Inspect `limits_errors` in `admin.status` and retry with backoff |
 | `hembed --status` returns `3` | Daemon is not running | Run `hembed --start` or `make run`, then inspect `hembed --logs -n 100` |
 <!-- mdbooklet:avoid-break-end -->

@@ -2,7 +2,7 @@
 
 **Blood Embedder** turns text into numerical vectors and extracts structured meaning locally on your machine — with no cloud calls, no external runtime libraries, and full vector compatibility with Hero's Rust `hero_provider_embedder`.
 
-The service runs as **`blood_embedder`**, controlled by the single 2.5 MB executable **`hembed`**. It implements all **21 RPC methods across 7 domains**, an **OpenAI-compatible REST socket**, a **command-line interface**, and an interactive **Hero Navigator (`hnav`) desktop app**.
+The service runs as **`blood_embedder`**, controlled by the single 2.5 MB executable **`hembed`**. It implements all **21 RPC methods across 7 domains**, **OpenAI-compatible web addresses** (through `hproxy`), a **command-line interface**, and an interactive **Hero Navigator (`hnav`) desktop app**.
 
 <!-- mdbooklet:image width="100%" align="center" caption="Blood Embedder Status dashboard in Hero Navigator showing healthy readiness, 7 model files on disk, active loaded embedder, and memory usage" -->
 ![Blood Embedder Status dashboard](./img/01_status.png)
@@ -13,7 +13,7 @@ The service runs as **`blood_embedder`**, controlled by the single 2.5 MB execut
 - **Zero external runtime dependencies:** Unlike the Rust service (which requires `libonnxruntime.so`), `hembed` includes a purpose-built Blood inference engine that reads the exact same pinned ONNX model files directly.
 - **Drop-in vector compatibility:** Vectors produced by quality levels 1, 2, 3, 4, 6, and `embed_long` match the Rust `hero_provider_embedder` service (cosine similarity 0.9998–1.0000), so indexes built with one can be queried by the other.
 - **Fast on-demand memory management:** Models open lazily on first use in **20–350 ms** and automatically unload after **300 seconds** (5 minutes) of inactivity.
-- **OpenAI API ready:** Any tool or `hero_router` AI connection that speaks `/v1/embeddings` or `/v1/rerank` can point directly at `service:blood_embedder/rest`.
+- **OpenAI API ready:** Any tool or `hero_router` AI connection that speaks `/v1/embeddings` or `/v1/rerank` can point directly at `service:blood_embedder/rpc_bin`.
 
 ## The Seven Service Domains
 

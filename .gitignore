@@ -7,6 +7,7 @@
 !/lib/engine/
 !/lib/meaning/
 !/lib/language/
+!/lib/limits/
 gen/
 stamp.blood
 

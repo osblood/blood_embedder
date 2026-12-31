@@ -55,7 +55,7 @@ Call `embed.rerank` with a `query`, a list of `{id, text}` `docs`, and `top_k` (
 
 ## OpenAI-Compatible REST Endpoints
 
-Applications built for OpenAI SDKs can call Blood Embedder directly over `~/hero/var/sockets/local/blood_embedder/rest.sock` (or through `hero_router` using endpoint `service:blood_embedder/rest` with protocol `openai`):
+The service speaks no HTTP itself: these addresses are the domain `http` on `rpc_bin.sock`. Applications built for OpenAI SDKs reach them through `hproxy`, after `hproxy open embedder.example.org blood_embedder`, or through `hero_router` using endpoint `service:blood_embedder/rpc_bin` with protocol `openai`:
 
 - **`POST /v1/embeddings`**: Accepts `input` (string or array of strings), optional `model` (defaults to `bekko-a8m`; also accepts `text-embedding-3-small` for Q2 and `text-embedding-3-large` for Q4), `encoding_format` (`"float"` or `"base64"`), and `dimensions` (must match the chosen model's native width).
 - **`POST /v1/rerank`**: Accepts `query`, `documents` (strings or `{text: ...}` objects), and optional `top_n`.
