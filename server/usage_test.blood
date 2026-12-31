@@ -9,8 +9,8 @@ priv fn session(key: str, box: bool, admin: bool, anonymous: bool) -> rpcbin.Ses
 }
 
 /// The code of the refusal of one call, or 0.
-priv fn call(b: Book, who: rpcbin.SessionInfo, bytes: u64, texts: u64) -> i64 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
-    provide { rpcbin.Caller.Is(who) } { provide { Usage.Live(b) } {
+priv fn call(b: Book, who: rpcbin.SessionInfo, bytes: u64, texts: u64, visitors: bool = false) -> i64 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    provide { rpcbin.Caller.Is(who) } { provide { Usage.Live(b, visitors) } {
         try { Usage.done(Usage.enter("embed.embed", bytes, texts, 1000)?); 0i64 } catch { rpcbin.Fault { code, .. } => code }
     } }
 }
@@ -36,6 +36,9 @@ test "strangers have limits, this Hero and its admins have none" {
         assert call(b, session(B, false, false, false), 1, 1001) == 413
         // Nobody says who this is.
         assert call(b, session("", false, false, true), 1, 1) == 401
+        // Through a door of hero_proxy they come in, and are one stranger together. One that is no visitor does not.
+        assert call(b, session("", false, false, false), 1, 1, true) == 401
+        assert call(b, session("", false, false, true), 101, 1, true) == 429
         let kept = b.waiting.with { mut w => w.len() }
         assert kept == 44
     }

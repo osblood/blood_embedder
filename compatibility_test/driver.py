@@ -18,7 +18,7 @@ class Unix(http.client.HTTPConnection):
 
 
 line = Unix(router)
-web = Unix(router.replace("hero_router/rpc.sock", f"{service}/rest.sock"))
+web = service != "blood_embedder" and Unix(router.replace("hero_router/rpc.sock", f"{service}/rest.sock"))
 
 
 def call(domain, method, params):
@@ -37,6 +37,20 @@ def visit(what, ask):
     """One of the web addresses: `what` is `GET /v1/models`, `ask` has a body, as an object or as text, and headers."""
     verb, path = what.split(" ")
     body = ask.get("body")
+    if service == "blood_embedder":  # no HTTP: the same request as a call
+        said = b"" if body is None else (body if isinstance(body, str) else json.dumps(body)).encode()
+        upload = None
+        while len(said) > 200_000:  # in parts: as JSON a byte takes up to four
+            upload = call("http", "http_upload", {"part": {"data": list(said[:200_000]), **({"upload": upload} if upload else {})}})
+            said = said[200_000:]
+            if len(said) <= 200_000:
+                upload, said = call("http", "http_upload", {"part": {"upload": upload, "data": list(said)}}), b""
+        r = call("http", "http_request", {"req": {**({"upload": upload} if upload else {}), "method": verb, "path": path, "headers": [{"name": "content-type", "value": "application/json"}], "body": list(said)}})
+        text, more = bytes(r["body"]), r.get("more")
+        while more:
+            part = call("http", "http_read", {"req": {"more": more, "offset": len(text)}})
+            text, more = text + bytes(part["data"]), None if part["last"] else more
+        return {"status": r["status"], "body": json.loads(text)}
     web.request(verb, path, body if body is None or isinstance(body, str) else json.dumps(body), {"content-type": "application/json", **ask.get("headers", {})})
     got = web.getresponse()
     text = got.read().decode()

@@ -19,8 +19,7 @@ def r(_domain, _method, **request):
 
 
 def web_calls():
-    """The web addresses. Of a refusal Rust's words are compared when it says it in JSON."""
-    key = "ab" * 32
+    """The web addresses, asked by this Hero: who else asks is in a header with Rust and in the session with us. Of a refusal Rust's words are compared when it says it in JSON."""
     ask = lambda what, body=None, **headers: ["web", what, {"body": body, "headers": {k.replace("_", "-"): v for k, v in headers.items()}}]
     out = [ask("GET /v1/models"), ask("GET /health.json"), ask("GET /nothing"), ask("GET /v1/embeddings"), ask("POST /v1/models", {})]
     for model in ("", None, "bekko-a8m", "bge-small-q1", "bge-small-q2", "bge-base-q3", "bge-base-q4", "gte-multilingual-base", "text-embedding-3-small", "text-embedding-3-large", "bge-small", "bge-base"):
@@ -31,9 +30,6 @@ def web_calls():
     for body in ({"input": TALK[0]}, {"input": TALK[0], "dimensions": 384}, {"input": TALK[0], "dimensions": 100}, {"input": "", "user": "me"}, {"input": ["", " "]}, {"input": []}, {"input": "a", "model": "gpt-4"}, {"input": "a", "model": 3},
                  {"input": "a", "encoding_format": "int8"}, {"input": [1, 2]}, {"input": None}, {}, [], "{", "", {"input": "a", "dimensions": -1}, {"input": ["x"] * 257}, {"input": "x" * 500_001}, {"input": "a", "dimensions": 384.5}):
         out.append(ask(e, body))
-    out.append(ask(e, {"input": "a"}, content_type="text/plain"))
-    for headers in ({"x_hero_peer": key}, {"x_hero_peer": key, "x_hero_admission": "open"}, {"x_hero_peer": "short"}, {"x_hero_person": "0123456789" * 4}, {"x_hero_person": "ann"}, {"x_hero_person": ""}, {"x_hero_user": "ann"}, {"x_hero_peer": key, "x_proxy_auth_method": "none"}, {"x_hero_flow": "f"}):
-        out.append(ask(e, {"input": "a relayed call"}, **headers))
     k = "POST /v1/rerank"
     for query in (TALK[2], "What do I need for pasta?", "facture impayée"):
         for more in ({}, {"top_n": 3}, {"top_n": 0}, {"top_n": 99, "model": "another"}):

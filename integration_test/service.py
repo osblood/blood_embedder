@@ -73,7 +73,7 @@ def stop_and_start():
     run("--restart")
     until("it answers after a restart", works)
     run("--stop")
-    assert not SOCKET.exists() and not SOCKET.with_name("rest.sock").exists(), "a stopped server left a socket"
+    assert not SOCKET.exists(), "a stopped server left its socket"
     run("--status", code=3)
     run("--start")
     until("it answers after a start", works)
@@ -125,48 +125,70 @@ def refused():
 
 
 def web(verb, path, body=None, **headers):
-    c = Router()
-    c.connect = lambda: Router.connect(c, "blood_embedder/rest.sock")
-    c.request(verb, path, body if body is None else json.dumps(body), {"content-type": "application/json", **headers})
-    r = c.getresponse()
-    return r.status, json.loads(r.read() or "null")
+    """A request of the web as a call: this service speaks no HTTP."""
+    head = [{"name": k.replace("_", "-"), "value": v} for k, v in {"content_type": "application/json", **headers}.items()]
+    a = Router().ask("http", "http_request", {"req": {"method": verb, "path": path, "headers": head, "body": list(b"" if body is None else json.dumps(body).encode())}})
+    assert "result" in a, a
+    return a["result"]["status"], json.loads(bytes(a["result"]["body"]) or "null")
+
+
+def near(rows, got):
+    return all(abs(a - b) < 1e-6 for x, y in zip(rows, got["data"], strict=True) for a, b in zip(x["values"], y["embedding"], strict=True))
 
 
 def web_addresses():
-    """The web addresses are the same models, also while a long call runs, and hero_router uses them as an AI connection."""
+    """The web addresses are the same models, also while a long call runs."""
     some = texts.SENTENCES[:4]
     status, got = web("POST", "/v1/embeddings", {"input": some})
-    near = lambda rows: all(abs(a - b) < 1e-6 for x, y in zip(rows, got["data"], strict=True) for a, b in zip(x["values"], y["embedding"], strict=True))
-    assert status == 200 and near(Router().call("embed", "embed", texts=some)["embeddings"])
+    assert status == 200 and near(Router().call("embed", "embed", texts=some)["embeddings"], got)
+    assert web("POST", "/v1/embeddings", {"input": "a"}, content_type="text/plain")[0] == 415
+    assert not SOCKET.with_name("rest.sock").exists(), "there is a socket for HTTP"
     with ThreadPoolExecutor(33) as pool:
         long = [pool.submit(web, "POST", "/v1/rerank", {"query": some[0], "documents": texts.SENTENCES * 3}) for _ in range(8)]
         t = time.time()
         assert web("GET", "/health.json")[0] == 200 and time.time() - t < 0.5, "a long call holds up the others"
         same = list(pool.map(lambda _: web("POST", "/v1/embeddings", {"input": some}), range(200)))
         assert all(a == (200, got) for a in same) and all(f.result()[0] == 200 for f in long)
-    c = Router()
-    def ai(method, params):
-        a = c.ask("aimodels", method, params, "hero_router")
-        assert "result" in a, f"{method}: {a}"
-        return a["result"]
-    names = [("test_blood_embedder", "embedding", "bekko-a8m"), ("test_blood_embedder_rank", "rerank", "gte-multilingual-reranker-base")]
-    made = []
+
+
+def through_a_door():
+    """hero_proxy speaks HTTP for it: a visitor gets the vectors, within the limits of a stranger, and never our rights."""
+    name, some = "test-blood-embedder.localhost", texts.SENTENCES[:4]
+    hproxy = lambda *w: subprocess.run([str(pathlib.Path(BIN).with_name("hproxy")), *w], capture_output=True, text=True, timeout=60, check=True).stdout
+    with socket.socket() as free:  # a listener of the test itself, that only this machine can reach
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    away = lambda listed, what, gone: [hproxy(gone, l.strip("* ").split()[0]) for l in hproxy(listed).splitlines() if what in l]
+
+    def visit(verb, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        c.request(verb, path, body if body is None else json.dumps(body), {"host": name, "content-type": "application/json", **{k.replace("_", "-"): v for k, v in headers.items()}})
+        r = c.getresponse()
+        return r.status, json.loads(r.read() or "null")
+
     try:
-        made.append(("ai_connection_delete", ai("ai_connection_set", {"data": {"name": "test_blood_embedder", "endpoint": "service:blood_embedder/rest", "protocol": "openai", "key_name": "", "description": "", "disabled": False}})))
-        for name, kind, model in names:
-            made.append(("ai_model_delete", ai("ai_model_set", {"data": {"name": name, "kind": kind, "model": model, "connection": "test_blood_embedder", "providers": []}})))
-        v = ai("ai_embed", {"req": {"name": names[0][0], "texts": some, "model": "", "dimensions": 0, "call_id": ""}})["vectors"]
-        assert near(v)
-        r = ai("ai_rerank", {"req": {"name": names[1][0], "query": some[2], "documents": some, "top_n": 0, "call_id": ""}})["results"]
-        assert r[0]["index"] == 2 and len(r) == 4, r
+        hproxy("listen", f"127.0.0.1:{port}")
+        hproxy("open", name, "blood_embedder")
+        until("the door is open", lambda: visit("GET", "/health.json")[0] == 200)
+        status, got = visit("POST", "/v1/embeddings", {"input": some})
+        assert status == 200 and near(Router().call("embed", "embed", texts=some)["embeddings"], got), got
+        status, r = visit("POST", "/v1/rerank", {"query": some[2], "documents": some})
+        assert status == 200 and r["results"][0]["index"] == 2, r
+        assert visit("GET", "/v1/models")[0] == 200 and visit("GET", "/nothing")[0] == 404 and visit("GET", "/v1/rerank")[0] == 405
+        # A visitor who says to be somebody still has the limits of a stranger.
+        big = {"input": ["x" * 3000] * 100}
+        assert web("POST", "/v1/embeddings", big)[0] == 200
+        for lie in ({}, {"x_hero_person": "ab" * 20}, {"x_hero_peer": "ab" * 32}):
+            assert visit("POST", "/v1/embeddings", big, **lie)[0] == 429
     finally:
-        for method, sid in reversed(made):
-            ai(method, {"sid": sid})
+        away("doors", name, "close")
+        away("listeners", f"127.0.0.1:{port}", "unlisten")
+    assert name not in hproxy("doors")
 
 
 def main():
     until("it answers", works)
-    for part in (command_line, refused, web_addresses, many, stop_and_start, killed):
+    for part in (command_line, refused, web_addresses, through_a_door, many, stop_and_start, killed):
         t = time.time()
         part()
         print(f"ok {part.__name__} ({time.time() - t:.1f} s)", flush=True)

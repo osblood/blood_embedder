@@ -27,19 +27,13 @@ test "a vector goes out as numbers or as base64" {
     assert !vectors_text([v], false, "m", 3, 0).contains("truncated")
 }
 
-test "only a request without a line of a relay is of this Hero" {
-    let key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    assert who_asks("Host: x\r\nX-Hero-Flow: f\r\n").box
-    for lines in ["x-hero-source: 44d::1", "X-Hero-Person:\r\n", "x-proxy-auth-method: none", "x-hero-something: 1", "x-hero-claims: admin"] { let w = who_asks(lines); assert !w.box && !w.admin }
-    let known = who_asks("X-Hero-Peer: $key\r\n")
-    assert known.router_key == .Some(key.clone()) && !known.anonymous
-    assert who_asks("x-hero-peer: $key\r\nx-hero-admission: open\r\n").anonymous
-    assert who_asks("x-hero-peer: $key\r\nx-proxy-auth-method: none\r\n").anonymous
-    assert !who_asks("x-hero-peer: $key\r\nx-proxy-auth-method: remote\r\n").anonymous
-    let ann = "0123456789abcdef0123456789abcdef01234567"
-    let signed_in = who_asks("x-hero-person: $ann\r\nx-proxy-auth-method: password\r\n")
-    assert !signed_in.anonymous && signed_in.user_key == .Some(ann.clone())
-    // The stamp of the open door without a key names nobody.
-    for lines in ["x-hero-user: ann", "x-hero-person: ann"] { assert who_asks(lines).user_key is .None && !who_asks(lines).box }
-    assert who_asks("x-hero-person: $ann\r\nx-hero-admission: open\r\n").user_key is .None
+test "through a door nobody has the rights of the proxy" {
+    let who = rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, admin: true, user_key: .Some("ann"), ends_at: rpcbin.Time { secs: 0 } }
+    let ask = webrpc.Ask { method: "GET", path: "/v1/models" }
+    assert who_asks(ask, who).box
+    ask.headers.push(webrpc.header("X-Hero-Person", ""))
+    let visitor = who_asks(ask, who)
+    assert !visitor.box && !visitor.admin && visitor.anonymous && visitor.user_key is .None
 }
+
+test "the methods of the library come after ours" { assert embedder.rpc_methods("x").len() == embedder.OURS }

@@ -20,10 +20,16 @@ priv const AGAIN_SECS: u64 = 600
 /// `COMMIT` is in `stamp.blood`, which `make` writes.
 priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
 
+/// How many methods are ours; those of the domain `http`, of the library, come after them.
+pub const OURS: u64 = 21
+
 /// What runs for each call.
-priv layer App(book: embedder.usage.Book, pid: u64): rpcbin.Handler needs { engine.Engine, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv layer App(book: embedder.usage.Book, held: std.sync.Mutex<webrpc.http.Held>, pid: u64): rpcbin.Handler needs { engine.Engine, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
-        provide { rpcbin.Caller.Is(who) } { provide { embedder.usage.Usage.Live(book) } {
+        if index >= OURS {
+            return provide { rpcbin.Caller.Is(who) } { provide { embedder.web.Site.Models(book) } { provide { webrpc.http.HttpApi.Live(held) } { webrpc.rpc_dispatch(index - OURS, who, params)? } } }
+        }
+        provide { rpcbin.Caller.Is(who) } { provide { embedder.usage.Usage.Live(book, false) } {
             provide {
                 embedder.admin.AdminApi.Live(pid), embedder.classify.ClassifyApi.Live, embedder.cluster.ClusterApi.Live, embedder.embed.EmbedApi.Live,
                 embedder.entities.EntitiesApi.Live, embedder.keywords.KeywordsApi.Live, embedder.similarity.SimilarityApi.Live,
@@ -33,19 +39,18 @@ priv layer App(book: embedder.usage.Book, pid: u64): rpcbin.Handler needs { engi
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
 }
 
-priv fn listen(all: engine.Models, book: embedder.usage.Book, server: rpcbin.Server, pid: u64, watch: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, tensor.Quick }
+pub fn all_methods(service: str) -> Vec<rpcbin.Method> {
+    let all = rpc_methods(service)
+    for m in webrpc.rpc_methods(service) { all.push(m.clone()) }
+    all
+}
+
+priv fn listen(all: engine.Models, book: embedder.usage.Book, held: view std.sync.Mutex<webrpc.http.Held>, server: rpcbin.Server, pid: u64, watch: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, tensor.Quick }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
-    provide { engine.Engine.Here(all) } { provide { App(book, pid) } { rpcbin.serve_until_told(server, bus, watch) } }
-}
-
-/// Beside the calls: the same models by the addresses of the web.
-priv fn listen_web(all: engine.Models, book: embedder.usage.Book, rpc_bin: str, stop: std.sync.Channel<http.ServerHandle>)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
-{
-    provide { engine.Engine.Here(all) } { embedder.web.serve(embedder.web.place(rpc_bin), book, stop) }
+    provide { engine.Engine.Here(all) } { provide { App(book, held, pid) } { rpcbin.serve_until_told(server, bus, watch) } }
 }
 
 /// Beside the calls: the models that are not there yet.
@@ -78,31 +83,26 @@ priv fn keep_books(book: embedder.usage.Book, router: rpcbin.Peer) needs { std.s
 
 /// `--server`: serves until it is told to stop.
 priv fn serve(about: command_line.About) -> u8
-    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
+    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
 {
     let root = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME/models"
     let router = rpcbin.router()
-    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: router.clone(), service: NAME, version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(NAME), carried: about.carried.clone() }
+    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: router.clone(), service: NAME, version: VERSION, commit: about.commit_bytes(), methods: all_methods(NAME), carried: about.carried.clone() }
     try {
         std.sys.Fs.make_dir_all(root)?
         let all = engine.Models.new(root)
         defer engine.Models.close(move all)
         let book = embedder.usage.Book.new(NAME, router)
         defer embedder.usage.Book.close(move book)
+        let held = std.sync.Mutex.new(webrpc.http.Held.new())
+        defer webrpc.http.Held.close(std.sync.Mutex.into_inner(move held))
         let watch = rpcbin.stop_signals()?
         let pid = std.sys.Process.pid().to_u64()
-        let stop: std.sync.Channel<http.ServerHandle> = std.sync.Channel.new(1)
-        defer std.sync.Channel.close_drain(move stop) { move h => h.release() }
         let code: u8 = scope {
             let fetching = fork { fetch(all) }
             let tidying = fork { tidy(all) }
             let writing = fork { keep_books(book, router) }
-            let web = fork { listen_web(all, book, server.path, stop) }
-            let code = listen(all, book, server, pid, watch)
-            // It ends what it is at: a rerank is a second or two.
-            stop.close()
-            while stop.try_recv() is .Ok(h) { h.shutdown(); h.release() }
-            std.tasks.Task.join_ok(move web)
+            let code = listen(all, book, held, server, pid, watch)
             // A download can take an hour, and nothing is lost when it stops here.
             if all.progress().current != "" { std.sys.Process.exit(code) }
             std.tasks.Task.cancel(move fetching)

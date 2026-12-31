@@ -1,5 +1,5 @@
 /// What the web addresses take and give, as the API of OpenAI (`/v1/embeddings`, `/v1/models`) and that of Cohere and Jina
-/// (`/v1/rerank`) say it. No socket here: see `web.blood`.
+/// (`/v1/rerank`) say it. Who answers is in `web.blood`.
 namespace embedder.web
 
 /// What programs made for OpenAI ask for, and the level that answers. The other names are those of the models.
@@ -132,34 +132,4 @@ pub fn models_text(models: Vec<engine.Model>, owner: str, reranker: bool) -> str
 pub fn no_text(n: No) -> str {
     let kind = match n.status { 401 => "authentication_error", 429 => "rate_limit_error", _ => if n.status < 500 { "invalid_request_error" } else { "server_error" } }
     "{\"error\":{\"message\":${std.json.encode(n.text)},\"type\":\"$kind\"}}"
-}
-
-/// A person is named by the 40 hex letters of a key; anything else names nobody.
-priv fn is_person(s: str) -> bool {
-    let bytes: [u8] = s
-    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
-    bytes.len() == 40
-}
-
-/// Who asks, by the lines that a relay writes. Without any it is a program of this Hero: only those can open the socket. What a
-/// relay says of an admin is not believed here: such a caller has the limits of one that is known.
-pub fn who_asks(lines: str) -> rpcbin.SessionInfo {
-    let (relayed, stamped, visitor) = (false, false, false)
-    let (key, user): (Option<str>, Option<str>) = (.None, .None)
-    for line in lines.split("\n") {
-        let at = line.find(":") ?? 0
-        let name = std.text.trim(line[0..at]).lower()
-        if !(name.starts_with("x-hero-") || name.starts_with("x-proxy-")) || name == "x-hero-flow" { continue }
-        relayed = true
-        let value = std.text.trim(line[at + 1..line.len()])
-        match name {
-            "x-hero-peer" => if key is .None && value != "" { key = .Some(value.clone()) },
-            "x-hero-person" => if user is .None && is_person(value) { user = .Some(value.lower()) },
-            "x-hero-admission" => if value.lower() == "open" { stamped = true },
-            "x-proxy-auth-method" => if value.lower() != "remote" { visitor = true },
-            _ => (),
-        }
-    }
-    let anonymous = relayed && (stamped || visitor && user is .None)
-    rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: !relayed, router_key: key, user_key: if anonymous { .None } else { user }, anonymous, ends_at: rpcbin.Time { secs: 0 } }
 }
