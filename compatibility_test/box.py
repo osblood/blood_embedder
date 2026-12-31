@@ -23,7 +23,7 @@ class Box:
         self.folder = REPO / "target" / name / who
         self.end()
         self.folder.mkdir(parents=True, exist_ok=True)
-        for f in [BIN / "hero_router"] + ([RUST, ORT] if who == "rust" else [REPO / "target/hembed"]) + list(extra):
+        for f in [BIN / "hrouter"] + ([RUST, ORT] if who == "rust" else [REPO / "target/hembed"]) + list(extra):
             subprocess.run(["cp", str(f), str(self.folder / f.name)], check=True)
         # What is written in the folder of the models stays in the container.
         subprocess.run(["podman", "run", "-d", "--rm", "--init", "--name", self.name, "--network", "none", "--memory", "12g", "-v", f"{self.folder}:/opt/box:ro",

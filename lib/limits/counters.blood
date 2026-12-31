@@ -1,0 +1,78 @@
+/// What each caller used: calls in the last minute, and units since midnight, UTC. Both live in memory only.
+namespace limits
+
+priv const DAY: u64 = 86_400
+priv const MINUTE: u64 = 60_000
+
+priv struct Used { day: u64, total: u64, each: Map<str, u64> }
+
+pub struct Counters {
+    /// The times of the calls in the last minute, for "group caller"; and how many callers each group has there.
+    priv calls: Map<str, Vec<u64>>
+    priv daily: Map<str, Used>
+}
+
+pub fn Counters.new() -> Counters { Counters { calls: Map.new(), daily: Map.new() } }
+
+priv fn limited(text: str, wait: u64) -> Refusal { Refusal { code: 429, text: text.clone(), wait: .Some(std.num.max(wait, 1)) } }
+
+priv fn Counters.callers(c: Counters, group: str) -> u64 {
+    let n: u64 = 0
+    for k in c.calls.keys_view() { if k.starts_with("$group ") { n += 1 } }
+    n
+}
+
+/// The first look at a call, before the work of counting its units.
+pub fn Rows.fits(r: Rows, who: Caller, bytes: u64) fails { Refusal } {
+    let size = r.limit("MAX_BYTES_PER_CALL", who)?
+    if size.each == 0 { fail limited("refused: row ${size.each_row} is 0", 1) }
+    if bytes > size.each { fail limited("a call may carry ${size.each} bytes and this one carries $bytes (per-caller, row ${size.each_row})", 1) }
+}
+
+/// Looks at the calls of this minute and the units of this day, which are the unit `daily` and are called `what`. The call
+/// is counted only when it may go on. The answer is the group in which it is counted.
+pub fn Counters.admit(mut c: Counters, r: Rows, who: Caller, n: u64, daily: str, what: str, now_ms: u64) -> str fails { Refusal } {
+    let group = r.group_of(who)?
+    let rate = r.limit("RPM", who)?
+    let day = r.limit(daily, who)?
+    let most = r.most_callers()?
+
+    let second = now_ms / 1000
+    let reset = DAY - second % DAY
+    let crowd = "too many distinct callers in group $group today (row $PREFIX${r.tag}_MAX_CALLERS)"
+    let me = "$group ${who.id}"
+    if !c.calls.contains(me) && c.callers(group) >= most {
+        c.forget(now_ms)
+        if c.callers(group) >= most { fail limited("$crowd; try again shortly", reset) }
+    }
+    let times: Vec<u64> = []
+    for t in c.calls.get_cloned(me) ?? [] { if now_ms < t + MINUTE { times.push(t) } }
+    if rate.each == 0 { fail limited("refused: row ${rate.each_row} is 0", 60) }
+    if times.len() >= rate.each {
+        let wait = std.num.max((times[0] + MINUTE - now_ms + 999) / 1000, 1)
+        fail limited("rate limit of ${rate.each} calls a minute reached (per-caller, row ${rate.each_row}); resets in ${wait}s", wait)
+    }
+    let used = c.daily.get_cloned(day.group) ?? Used { day: second / DAY, total: 0, each: Map.new() }
+    if used.day != second / DAY { used = Used { day: second / DAY, total: 0, each: Map.new() } }
+    let mine = used.each.get_cloned(who.id)
+    if mine is .None && used.each.len() >= most { fail limited("$crowd; it resets at 00:00 UTC", reset) }
+    if used.total + n > day.all {
+        fail limited("daily pool of ${day.all} $what for group ${day.group} is used up (pool, row ${day.all_row}); resets in ${reset}s at 00:00 UTC", reset)
+    }
+    if (mine ?? 0) + n > day.each {
+        fail limited("daily allowance of ${day.each} $what for this caller is used up (per-caller, row ${day.each_row}); resets in ${reset}s at 00:00 UTC", reset)
+    }
+    times.push(now_ms)
+    c.calls.insert(me, times)
+    used.total += n
+    used.each.insert(who.id.clone(), (mine ?? 0) + n)
+    c.daily.insert(day.group.clone(), used)
+    group
+}
+
+/// Forgets callers that did nothing in the last minute.
+pub fn Counters.forget(mut c: Counters, now_ms: u64) {
+    let kept: Map<str, Vec<u64>> = Map.new()
+    c.calls.for_each { k, v => if !v.is_empty() && now_ms < v[v.len() - 1] + MINUTE { kept.insert(k.clone(), v.clone()) } }
+    c.calls = kept
+}

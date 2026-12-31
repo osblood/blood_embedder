@@ -1,0 +1,199 @@
+/// The limits, from the rows `HERO_LIMIT_*` in the settings of hero_router. The rows, and what they mean, are the same for
+/// all services that others may call.
+///
+/// Each caller that is not this Hero or an admin is in one group. `DEFAULT` is for strangers, `NAMED` for those that the
+/// Hero knows, and an admin can add groups:
+///   HERO_LIMIT_<SERVICE>_<UNIT>                 for DEFAULT: "each caller,all together" for a day, or one number
+///   HERO_LIMIT_<SERVICE>_<UNIT>__GROUP_<NAME>   the same for another group
+///   HERO_LIMIT_<SERVICE>_<UNIT>__HERO_<KEY>     one number, for one Hero
+///   HERO_LIMIT_<SERVICE>_<UNIT>__CALLER_<ID>    one number, for a caller without a key
+///   HERO_LIMIT_MEMBER__<KEY>                    puts a Hero in a group
+///   HERO_LIMIT_<SERVICE>_MAX_CALLERS            how many different callers a group may have in a day
+/// A row that cannot be read refuses those for whom it is: it never falls back to a looser value.
+namespace limits
+
+priv const PREFIX: str = "HERO_LIMIT_"
+priv const OTHERS: [str; 4] = ["EYE", "VOICE", "AIBROKER", "EMBEDDER"]
+priv const MOST_CALLERS: u64 = 10_000
+
+/// A thing that is limited. `daily`: counted for a day, for each caller and for a group together.
+pub struct Unit { pub name: str, pub daily: bool, pub strangers: (u64, u64), pub known: (u64, u64) }
+
+/// `key`: the 64 hex digits of the Hero that calls, in small letters. `known`: this Hero knows the caller.
+pub struct Caller { pub id: str, pub key: Option<str>, pub known: bool }
+
+/// Why a caller is not served. `wait`: seconds after which to try again.
+pub struct Refusal { pub code: i64, pub text: str, pub wait: Option<u64> }
+
+/// What counts for one caller and one unit.
+pub struct Limit { pub group: str, pub each: u64, pub each_row: str, pub all: u64, pub all_row: str }
+
+/// `wrong`: why the row cannot be used.
+priv struct Row { name: str, each: u64, all: u64, wrong: str }
+
+pub struct Rows {
+    pub tag: str
+    pub units: Vec<Unit>
+    priv rows: Map<str, Row>
+    /// The group of a Hero, by its key.
+    priv members: Map<str, Row>
+    pub warnings: Vec<str>
+    /// Rows that refuse their callers until they are right.
+    pub errors: Vec<str>
+}
+
+pub fn unavailable(text: str) -> Refusal { Refusal { code: 503, text: text.clone(), wait: .None } }
+
+priv fn is_name(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || b == '_') { return false } }
+    s != ""
+}
+
+priv fn is_group(s: str) -> bool { is_name(s) && s.len() <= 32 && !s.contains("__") }
+
+pub fn is_key(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
+    s.len() == 64
+}
+
+priv struct NoNumber { text: str }
+
+priv fn whole(s: str) -> u64 fails { NoNumber } {
+    let t = s.trim()
+    let good = t != ""
+    let bytes: [u8] = t
+    for b in bytes { if b < '0' || b > '9' { good = false } }
+    if !good { fail NoNumber { text: "\"$t\" is not a whole number" } }
+    std.num.parse_u64(t) catch { _ => fail NoNumber { text: "\"$t\" is too large" } }
+}
+
+/// `pair`: the row has two numbers.
+priv fn row(name: str, value: str, pair: bool) -> Row {
+    let out = Row { name: name.clone(), each: 0, all: 0, wrong: "" }
+    try {
+        if pair {
+            let parts = value.split(",")
+            if parts.len() < 2 { fail NoNumber { text: "\"$value\" is not \"per-caller,pool\"" } }
+            out.each = whole(parts[0])?
+            out.all = whole(value[parts[0].len() + 1..value.len()])?
+        } else { out.each = whole(value)? }
+    } catch { NoNumber { text } => out.wrong = text }
+    out
+}
+
+/// Reads the rows. Only keys that begin exactly with the prefix count.
+pub fn read(tag: str, units: Vec<Unit>, found: Vec<(str, str)>) -> Rows {
+    let r = Rows { tag: tag.clone(), units: units.clone(), rows: Map.new(), members: Map.new(), warnings: [], errors: [] }
+    for (key, value) in found { if key.starts_with(PREFIX) { r.add(key, value.trim()) } }
+    r.warnings.sort()
+    r.rows.for_each { _, x => if x.wrong != "" { r.errors.push("${x.name}: ${x.wrong}; its callers are refused until fixed") } }
+    r.members.for_each { _, x => if x.wrong != "" { r.errors.push("${x.name}: ${x.wrong}; its caller is refused until fixed") } }
+    r.errors.sort()
+    r
+}
+
+priv fn Rows.warn(mut r: Rows, key: str, why: str) { r.warnings.push("$key: $why; it limits nothing until fixed") }
+
+priv fn Rows.add(mut r: Rows, key: str, value: str) {
+    let rest = key[PREFIX.len()..key.len()].clone()
+    if rest.starts_with("MEMBER__") {
+        let hero = rest[8..rest.len()]
+        if value == "" { return () }
+        if !is_key(hero) { return r.warn(key, "the member key is not 64 hex characters") }
+        let good = is_group(value)
+        r.members.insert(hero.lower(), Row { name: if good { value.clone() } else { key.clone() }, each: 0, all: 0, wrong: if good { "" } else { "\"$value\" is not a group name ([A-Z0-9_], 1 to 32, no \"__\")" } })
+        return ()
+    }
+    if !rest.starts_with("${r.tag}_") {
+        let tag = rest.split("_")[0].clone()
+        for o in OTHERS { if o == tag { return () } }
+        return r.warn(key, "not a limits row of any service (unknown tag)")
+    }
+    let after = rest[r.tag.len() + 1..rest.len()].clone()
+    let base = after.split("__")[0].clone()
+    let mark = if base.len() < after.len() { after[base.len() + 2..after.len()].clone() } else { "" }
+    let marked = base.len() < after.len()
+    if base == "MAX_CALLERS" {
+        if marked { return r.warn(key, "MAX_CALLERS takes no marker") }
+        if value != "" {
+            let x = row(key, value, false)
+            if x.wrong == "" && x.each == 0 { x.wrong = "0 would refuse every caller" }
+            r.rows.insert(base, x)
+        }
+        return ()
+    }
+    let daily: Option<bool> = .None
+    for u in r.units { if u.name == base { daily = .Some(u.daily) } }
+    let .Some(pair) = daily else { return r.warn(key, "unknown unit \"$base\"") }
+    if !marked {
+        if value != "" { r.rows.insert(base, row(key, value, pair)) }
+    } else if mark.starts_with("GROUP_") {
+        let group = mark[6..mark.len()]
+        if !is_group(group) { return r.warn(key, "\"$group\" is not a group name") }
+        if group == "DEFAULT" { return r.warn(key, "the default group has no GROUP_ row; use the unmarked row") }
+        if value != "" { r.rows.insert(after.clone(), row(key, value, pair)) }
+    } else if mark.starts_with("HERO_") {
+        let hero = mark[5..mark.len()]
+        if !is_key(hero) { return r.warn(key, "the key is not 64 hex characters") }
+        r.own("${base}__HERO_${hero.lower()}", key, value)
+    } else if mark.starts_with("CALLER_") {
+        if !is_name(mark[7..mark.len()]) { return r.warn(key, "the caller id is not [A-Z0-9_]+") }
+        r.own(after, key, value)
+    } else { r.warn(key, "unknown marker \"$mark\"") }
+}
+
+/// The row of one caller has one number; of a pair the second counts for nothing.
+priv fn Rows.own(mut r: Rows, place: str, key: str, value: str) {
+    if value == "" { return () }
+    if value.contains(",") { r.warn(key, "carries a pair; only the first number is used") }
+    r.rows.insert(place.clone(), row(key, value.split(",")[0], false))
+}
+
+/// The id of a caller as it stands in the name of a row.
+priv fn token(id: str) -> str {
+    let out: Vec<u8> = []
+    let big = id.upper()
+    let bytes: [u8] = big
+    for b in bytes { out.push(if (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') { b } else { '_' }) }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn Rows.group_of(r: Rows, c: Caller) -> str fails { Refusal } {
+    if c.key is .Some(k) {
+        if r.members.get_cloned(k) is .Some(m) {
+            if m.wrong != "" { fail unavailable("limit row ${m.name} is not valid: ${m.wrong}") }
+            return m.name
+        }
+    }
+    if c.known { "NAMED" } else { "DEFAULT" }
+}
+
+pub fn Rows.most_callers(r: Rows) -> u64 fails { Refusal } {
+    let .Some(x) = r.rows.get_cloned("MAX_CALLERS") else { return MOST_CALLERS }
+    if x.wrong != "" { fail unavailable("limit row ${x.name} is not valid: ${x.wrong}") }
+    x.each
+}
+
+/// What counts for this caller. The own row of the caller goes before that of the group; a group of an admin without a row
+/// for the unit uses that of `NAMED` or `DEFAULT`, and shares its total.
+pub fn Rows.limit(r: Rows, unit: str, c: Caller) -> Limit fails { Refusal } {
+    let u: Option<Unit> = .None
+    for x in r.units { if x.name == unit { u = .Some(x.clone()) } }
+    let .Some(def) = u else { fail unavailable("no such limit unit \"$unit\"") }
+    let group = r.group_of(c)?
+    let place = if group == "DEFAULT" { unit.clone() } else { "${unit}__GROUP_$group" }
+    if group != "DEFAULT" && group != "NAMED" && r.rows.get_cloned(place) is .None {
+        group = if c.known { "NAMED" } else { "DEFAULT" }
+        place = if c.known { "${unit}__GROUP_NAMED" } else { unit.clone() }
+    }
+    let normal = if group == "NAMED" { def.known } else { def.strangers }
+    let x = r.rows.get_cloned(place) ?? Row { name: "$PREFIX${r.tag}_$place", each: normal.0, all: normal.1, wrong: "" }
+    let own = r.rows.get_cloned("${unit}__CALLER_${token(c.id)}")
+    if own is .None { if c.key is .Some(k) { own = r.rows.get_cloned("${unit}__HERO_$k") } }
+    let e = own ?? x.clone()
+    let bad = if x.wrong != "" { x.clone() } else { e.clone() }
+    if bad.wrong != "" { fail unavailable("limit row ${bad.name} is not valid: ${bad.wrong}; refused until it is fixed") }
+    Limit { group, each: e.each, each_row: e.name, all: x.all, all_row: x.name }
+}

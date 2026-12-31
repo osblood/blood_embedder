@@ -1,0 +1,5 @@
+/// How much each caller may ask: the rows `HERO_LIMIT_*`, and the counters.
+Package {
+    name: "limits"
+    deps: []
+}

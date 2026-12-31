@@ -1,0 +1,77 @@
+namespace limits
+
+const KEY: str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+const KEY2: str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"
+
+priv fn units() -> Vec<limits.Unit> {
+    [
+        limits.Unit { name: "TEXTS", daily: true, strangers: (5000, 50000), known: (100000, 1000000) },
+        limits.Unit { name: "RPM", daily: false, strangers: (60, 0), known: (600, 0) },
+        limits.Unit { name: "MAX_BYTES_PER_CALL", daily: false, strangers: (262144, 0), known: (4194304, 0) },
+    ]
+}
+priv fn rows(found: Vec<(str, str)>) -> limits.Rows { limits.read("EMBEDDER", units(), found) }
+priv fn hero(key: str, known: bool) -> limits.Caller { limits.Caller { id: "peer:$key", key: .Some(key.clone()), known } }
+/// 0 when the call may go on, else the code, and the text.
+priv fn go(mut c: limits.Counters, r: limits.Rows, who: limits.Caller, bytes: u64, n: u64, now: u64) -> (i64, str) {
+    try {
+        r.fits(who, bytes)?
+        let _ = c.admit(r, who, n, "TEXTS", "texts", now)?
+        (0, "")
+    } catch { limits.Refusal { code, text, .. } => (code, text) }
+}
+
+test "strangers and known callers have their own numbers, and one row raises one caller" {
+    let c = limits.Counters.new()
+    let r = rows([("HERO_LIMIT_EMBEDDER_TEXTS", "2,100"), ("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED", "3,10"), ("HERO_LIMIT_EMBEDDER_TEXTS__HERO_${KEY.upper()}", "8")])
+    assert go(mut c, r, hero(KEY2, false), 10, 3, 1000).0 == 429
+    assert go(mut c, r, hero(KEY2, false), 10, 2, 1000).0 == 0
+    assert go(mut c, r, hero(KEY, true), 10, 8, 1000).0 == 0
+    assert go(mut c, r, hero(KEY2, true), 10, 4, 1001).0 == 429
+    assert go(mut c, r, hero(KEY2, true), 10, 2, 1002).0 == 0
+    let (code, text) = go(mut c, r, hero(KEY2, true), 10, 1, 1003)
+    assert code == 429 && text.contains("pool") && text.contains("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED")
+}
+
+test "a group of an admin has its own total, or shares that of its class" {
+    let own = rows([("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED", "5,5"), ("HERO_LIMIT_MEMBER__$KEY", "PARTNERS"), ("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_PARTNERS", "50,500")])
+    let c = limits.Counters.new()
+    assert go(mut c, own, hero(KEY, true), 10, 50, 1000).0 == 0
+    assert go(mut c, own, hero(KEY2, true), 10, 5, 1001).0 == 0
+    assert go(mut c, own, hero(KEY2, true), 10, 1, 1002).0 == 429
+    let shared = rows([("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED", "10,12"), ("HERO_LIMIT_MEMBER__$KEY", "PARTNERS")])
+    c = limits.Counters.new()
+    assert go(mut c, shared, hero(KEY, true), 10, 10, 1000).0 == 0
+    assert go(mut c, shared, hero(KEY2, true), 10, 3, 1001).0 == 429
+    assert go(mut c, shared, hero(KEY2, true), 10, 2, 1002).0 == 0
+}
+
+test "the rate counts a minute, the texts count a day, and a refused call counts nothing" {
+    let c = limits.Counters.new()
+    let r = rows([("HERO_LIMIT_EMBEDDER_RPM", "3"), ("HERO_LIMIT_EMBEDDER_TEXTS", "7,100")])
+    let who = hero(KEY, false)
+    for _ in 0..5 { assert go(mut c, r, who, 10, 9, 1000).0 == 429 }
+    for i in 0..3 { assert go(mut c, r, who, 10, 1, 1000 + i).0 == 0 }
+    assert go(mut c, r, who, 10, 1, 1500).1.contains("HERO_LIMIT_EMBEDDER_RPM")
+    assert go(mut c, r, who, 10, 4, 62_000).0 == 0
+    assert go(mut c, r, who, 10, 1, 63_000).0 == 429
+    assert go(mut c, r, who, 10, 7, 86_401_000).0 == 0
+}
+
+test "the bytes come first, and a wrong row refuses only its own callers" {
+    let c = limits.Counters.new()
+    let r = rows([("HERO_LIMIT_EMBEDDER_MAX_BYTES_PER_CALL", "100"), ("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED", "lots"), ("HERO_LIMIT_WHAT", "1"), ("HERO_LIMIT_VOICE_X", "1"), ("HERO_LIMIT_EMBEDDER_CATS", "1")])
+    assert go(mut c, r, hero(KEY, false), 101, 1, 1000).1.contains("MAX_BYTES_PER_CALL")
+    assert go(mut c, r, hero(KEY, false), 100, 1, 1000).0 == 0
+    assert go(mut c, r, hero(KEY, true), 1, 1, 1000).0 == 503
+    assert r.errors.len() == 1 && r.warnings.len() == 2
+}
+
+test "there is an end to the number of callers in a group" {
+    let c = limits.Counters.new()
+    let r = rows([("HERO_LIMIT_EMBEDDER_MAX_CALLERS", "1")])
+    assert go(mut c, r, hero(KEY, false), 1, 1, 1000).0 == 0
+    assert go(mut c, r, hero(KEY2, false), 1, 1, 1001).1.contains("MAX_CALLERS")
+    assert go(mut c, r, hero(KEY2, true), 1, 1, 1001).0 == 0
+    assert go(mut c, r, hero(KEY, false), 1, 1, 1002).0 == 0
+}
