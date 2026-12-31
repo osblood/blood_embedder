@@ -24,7 +24,7 @@ priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.Abou
 pub const OURS: u64 = 21
 
 /// What runs for each call.
-priv layer App(book: embedder.usage.Book, held: std.sync.Mutex<webrpc.http.Held>, pid: u64): rpcbin.Handler needs { engine.Engine, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+priv layer App(book: embedder.usage.Book, held: std.sync.Mutex<webrpc.http.Held>, pid: u64): rpcbin.Handler needs { std.os.Libc, engine.Engine, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         if index >= OURS {
             return provide { rpcbin.Caller.Is(who) } { provide { embedder.web.Site.Models(book) } { provide { webrpc.http.HttpApi.Live(held) } { webrpc.rpc_dispatch(index - OURS, who, params)? } } }
@@ -46,7 +46,7 @@ pub fn all_methods(service: str) -> Vec<rpcbin.Method> {
 }
 
 priv fn listen(all: engine.Models, book: embedder.usage.Book, held: view std.sync.Mutex<webrpc.http.Held>, server: rpcbin.Server, pid: u64, watch: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, tensor.Quick }
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, tensor.Quick }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -83,7 +83,7 @@ priv fn keep_books(book: embedder.usage.Book, router: rpcbin.Peer) needs { std.s
 
 /// `--server`: serves until it is told to stop.
 priv fn serve(about: command_line.About) -> u8
-    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
+    needs { std.os.Libc, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
 {
     let root = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME/models"
     let router = rpcbin.router()
@@ -152,7 +152,7 @@ priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         // All of services/hero_provider_embedder is in this program: see gen/carried.blood.
         let about = about(provide { Inside } { carried() })
