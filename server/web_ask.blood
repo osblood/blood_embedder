@@ -1,0 +1,165 @@
+/// What the web addresses take and give, as the API of OpenAI (`/v1/embeddings`, `/v1/models`) and that of Cohere and Jina
+/// (`/v1/rerank`) say it. No socket here: see `web.blood`.
+namespace embedder.web
+
+/// What programs made for OpenAI ask for, and the level that answers. The other names are those of the models.
+priv const OTHER_NAMES: [(str, u64); 4] = [("text-embedding-3-small", 2), ("bge-small", 2), ("text-embedding-3-large", 4), ("bge-base", 4)]
+/// The names that `/v1/models` gives, with their level: the default first.
+priv const LISTED: [(str, u64); 8] = [
+    ("bekko-a8m", 6), ("bge-small-q1", 1), ("bge-small-q2", 2), ("bge-base-q3", 3), ("bge-base-q4", 4), ("gte-multilingual-base", 5), ("text-embedding-3-small", 2), ("text-embedding-3-large", 4),
+]
+
+/// A request that gets no answer: the status of HTTP, why, and after how many seconds it may be asked again.
+pub struct No { pub status: u16, pub text: str, pub wait: Option<u64> = .None }
+
+pub struct Texts { pub model: str, pub texts: Vec<str>, pub base64: bool, pub format: Option<str>, pub dimensions: Option<u64> }
+pub struct Passages { pub question: str, pub texts: Vec<str>, pub most: Option<u64> }
+
+/// The level of a model by its name; "" is the default. None: we have no such model, and never give another one for it.
+pub fn level_of(name: str) -> Option<u64> {
+    if name == "" { return .Some(engine.DEFAULT_LEVEL) }
+    for (other, level) in OTHER_NAMES { if other == name { return .Some(level) } }
+    for (own, level) in LISTED { if own == name { return .Some(level) } }
+    .None
+}
+
+/// A field, or nothing when it is not there.
+priv fn field(v: std.json.Value, name: str) -> Option<std.json.Value> { try { .Some(v.get(name)?.clone()) } catch { std.NotFound { .. } => .None } }
+
+priv fn wrong(text: str) -> No { No { status: 422, text: text.clone() } }
+
+/// The fields of a body. Not JSON is 400, and JSON of another form 422, as with the Rust service.
+priv fn fields(body: [u8]) -> std.json.Value fails { No } {
+    let text = std.text.from_utf8_slice(body) catch { _ => fail No { status: 400, text: "the body is not UTF-8" } }
+    let v = std.json.Value.parse(text) catch { _ => fail No { status: 400, text: "the body is not JSON" } }
+    if v is .Object { .. } { v } else { fail wrong("the body is a JSON object") }
+}
+
+/// A text that may be left out, or be null.
+priv fn text_in(v: std.json.Value, name: str) -> Option<str> fails { No } {
+    match field(v, name) { .None | .Some(.Null) => .None, .Some(.Str { value }) => .Some(value.clone()), _ => fail wrong("'$name' is a text") }
+}
+
+/// A whole number that may be left out, or be null.
+priv fn number_in(v: std.json.Value, name: str, most: u64) -> Option<u64> fails { No } {
+    match field(v, name) {
+        .None | .Some(.Null) => .None,
+        .Some(x) => if x.as_u64() is .Some(n) && n <= most { .Some(n) } else { fail wrong("'$name' is a whole number from 0") },
+    }
+}
+
+pub fn texts_of(body: [u8]) -> Texts fails { No } {
+    let v = fields(body)?
+    let texts: Vec<str> = []
+    match field(v, "input") {
+        .Some(.Str { value }) => texts.push(value.clone()),
+        .Some(.List { items }) => for i in 0..items.len() { let one = items[i].clone(); if one is .Str { value } { texts.push(value.clone()) } else { fail wrong("'input' is a text or a list of texts") } },
+        _ => fail wrong("'input' is a text or a list of texts"),
+    }
+    Texts { model: text_in(v, "model")? ?? "", texts, base64: false, format: text_in(v, "encoding_format")?, dimensions: number_in(v, "dimensions", 0xffff_ffff)? }
+}
+
+/// Looks at what the form of the request does not say: the first fault is the one that is told.
+pub fn check_texts(mut q: Texts) -> u64 fails { No } {
+    if q.texts.is_empty() { fail No { status: 400, text: "'input' must not be empty" } }
+    match q.format { .None | .Some("float") => (), .Some("base64") => q.base64 = true, .Some(f) => fail No { status: 400, text: "'encoding_format' $f is not served; use float or base64" } }
+    let .Some(level) = level_of(q.model) else { fail No { status: 400, text: "model '${q.model}' is not served here; GET /v1/models lists the models" } }
+    level
+}
+
+pub fn check_wide(q: Texts, id: str, wide: u64) fails { No } {
+    if q.dimensions is .Some(d) && d != wide { fail No { status: 400, text: "model $id gives $wide dimensions; 'dimensions' $d cannot be served" } }
+}
+
+pub fn passages_of(body: [u8]) -> Passages fails { No } {
+    let v = fields(body)?
+    let _ = text_in(v, "model")?
+    let .Some(question) = text_in(v, "query")? else { fail wrong("'query' is a text") }
+    let .Some(.List { items }) = field(v, "documents") else { fail wrong("'documents' is a list of texts, or of objects with a 'text'") }
+    let texts: Vec<str> = []
+    for i in 0..items.len() {
+        let one = items[i].clone()
+        let text: Option<str> = match one { .Str { value } => .Some(value.clone()), .Object { .. } => text_in(one, "text")?, _ => .None }
+        let .Some(t) = text else { fail wrong("'documents' is a list of texts, or of objects with a 'text'") }
+        texts.push(t)
+    }
+    Passages { question, texts, most: number_in(v, "top_n", std.u64.MAX)? }
+}
+
+pub fn check_passages(q: Passages) fails { No } {
+    if q.question == "" { fail No { status: 400, text: "'query' must not be empty" } }
+    if q.texts.is_empty() { fail No { status: 400, text: "'documents' must not be empty" } }
+}
+
+/// About how many tokens: the words between spaces, as the Rust service counts them.
+pub fn words(texts: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for t in texts { n += t.split_whitespace().len() }
+    n
+}
+
+/// The numbers of a vector, or the base64 of their bytes, which the clients of OpenAI ask for.
+priv fn vector(v: Vec<f32>, base64: bool) -> str {
+    if !base64 { return std.json.encode(v) }
+    let raw: Vec<u8> = Vec.with_capacity(v.len() * 4)
+    for x in v { let b = x.to_bits(); for s in [0u32, 8, 16, 24] { raw.push((b >> s & 255).to_u8()) } }
+    "\"${std.enc.base64_str(raw, .Standard)}\""
+}
+
+/// `cut`: how many texts were longer than the model reads.
+pub fn vectors_text(rows: Vec<Vec<f32>>, base64: bool, id: str, tokens: u64, cut: u64) -> str {
+    let all = [vector(rows[i], base64) for i in 0..rows.len()]
+    let data = ["{\"object\":\"embedding\",\"index\":$i,\"embedding\":${all[i]}}" for i in 0..all.len()]
+    let more = if cut > 0 { ",\"truncated\":$cut" } else { "" }
+    "{\"object\":\"list\",\"data\":[${std.text.join(data, ",")}],\"model\":${std.json.encode(id)},\"usage\":{\"prompt_tokens\":$tokens,\"total_tokens\":$tokens}$more}"
+}
+
+pub fn ranked_text(q: Passages, scores: Vec<f32>, order: Vec<u64>, id: str, tokens: u64) -> str {
+    let data = ["{\"index\":$i,\"relevance_score\":${std.json.encode(scores[i])},\"document\":{\"text\":${std.json.encode(q.texts[i])}}}" for i in order]
+    "{\"model\":${std.json.encode(id)},\"results\":[${std.text.join(data, ",")}],\"usage\":{\"total_tokens\":$tokens}}"
+}
+
+pub fn models_text(models: Vec<engine.Model>, owner: str, reranker: bool) -> str {
+    let all: Vec<str> = []
+    for (id, level) in LISTED {
+        let m = models[level - 1]
+        all.push("{\"id\":\"$id\",\"object\":\"model\",\"owned_by\":\"$owner\",\"dimensions\":${m.plan.wide},\"context_length\":${m.longest}}")
+    }
+    if reranker { all.push("{\"id\":\"${models[engine.RERANKER].id}\",\"object\":\"model\",\"owned_by\":\"$owner\"}") }
+    "{\"object\":\"list\",\"data\":[${std.text.join(all, ",")}]}"
+}
+
+pub fn no_text(n: No) -> str {
+    let kind = match n.status { 401 => "authentication_error", 429 => "rate_limit_error", _ => if n.status < 500 { "invalid_request_error" } else { "server_error" } }
+    "{\"error\":{\"message\":${std.json.encode(n.text)},\"type\":\"$kind\"}}"
+}
+
+/// A person is named by the 40 hex letters of a key; anything else names nobody.
+priv fn is_person(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
+    bytes.len() == 40
+}
+
+/// Who asks, by the lines that a relay writes. Without any it is a program of this Hero: only those can open the socket. What a
+/// relay says of an admin is not believed here: such a caller has the limits of one that is known.
+pub fn who_asks(lines: str) -> rpcbin.SessionInfo {
+    let (relayed, stamped, visitor) = (false, false, false)
+    let (key, user): (Option<str>, Option<str>) = (.None, .None)
+    for line in lines.split("\n") {
+        let at = line.find(":") ?? 0
+        let name = std.text.trim(line[0..at]).lower()
+        if !(name.starts_with("x-hero-") || name.starts_with("x-proxy-")) || name == "x-hero-flow" { continue }
+        relayed = true
+        let value = std.text.trim(line[at + 1..line.len()])
+        match name {
+            "x-hero-peer" => if key is .None && value != "" { key = .Some(value.clone()) },
+            "x-hero-person" => if user is .None && is_person(value) { user = .Some(value.lower()) },
+            "x-hero-admission" => if value.lower() == "open" { stamped = true },
+            "x-proxy-auth-method" => if value.lower() != "remote" { visitor = true },
+            _ => (),
+        }
+    }
+    let anonymous = relayed && (stamped || visitor && user is .None)
+    rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: !relayed, router_key: key, user_key: if anonymous { .None } else { user }, anonymous, ends_at: rpcbin.Time { secs: 0 } }
+}

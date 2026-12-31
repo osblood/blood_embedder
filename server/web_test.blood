@@ -1,0 +1,45 @@
+/// What the web addresses take and refuse, without a model and without a socket.
+namespace embedder.web
+
+priv fn status(body: str) -> u16 { try { let q = texts_of(std.bytes.of_str(body))?; let _ = check_texts(mut q)?; 200u16 } catch { No { status, .. } => status } }
+priv fn rank_status(body: str) -> u16 { try { let q = passages_of(std.bytes.of_str(body))?; check_passages(q)?; 200u16 } catch { No { status, .. } => status } }
+
+test "a name gives its own model, and an unknown one none" {
+    for (name, level) in LISTED { assert level_of(name) == .Some(level) }
+    assert level_of("") == .Some(6) && level_of("bge-small") == .Some(2) && level_of("bge-base") == .Some(4)
+    for name in ["unknown", "bge-base-q5", "text-embedding-ada-002", "BGE-SMALL-Q1"] { assert level_of(name) is .None }
+}
+
+test "a body that is wrong is refused with the status of what is wrong" {
+    assert status("{\"input\":\"a\"}") == 200 && status("{\"input\":[\"a\",\"b\"],\"model\":null,\"encoding_format\":\"base64\",\"dimensions\":384}") == 200
+    for body in ["", "{", "{\"input\":[]}", "{\"input\":\"a\",\"model\":\"x\"}", "{\"input\":\"a\",\"encoding_format\":\"int8\"}"] { assert status(body) == 400 }
+    for body in ["[]", "{}", "{\"input\":null}", "{\"input\":[1,2]}", "{\"input\":\"a\",\"model\":3}", "{\"input\":\"a\",\"dimensions\":-1}"] { assert status(body) == 422 }
+    assert rank_status("{\"query\":\"q\",\"documents\":[\"a\",{\"text\":\"b\"}],\"top_n\":1}") == 200
+    for body in ["{\"query\":\"\",\"documents\":[\"a\"]}", "{\"query\":\"q\",\"documents\":[]}"] { assert rank_status(body) == 400 }
+    for body in ["{\"documents\":[\"a\"]}", "{\"query\":\"q\"}", "{\"query\":\"q\",\"documents\":[{\"x\":1}]}", "{\"query\":\"q\",\"documents\":[\"a\"],\"top_n\":-1}"] { assert rank_status(body) == 422 }
+}
+
+test "a vector goes out as numbers or as base64" {
+    let v: Vec<f32> = [1.0, -2.0]
+    assert vector(v, true) == "\"AACAPwAAAMA=\""
+    let back = std.json.Value.parse(vectors_text([v.clone()], false, "m", 3, 1))?
+    assert field(back, "truncated") is .Some(n) && n.as_u64() == .Some(1)
+    assert !vectors_text([v], false, "m", 3, 0).contains("truncated")
+}
+
+test "only a request without a line of a relay is of this Hero" {
+    let key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert who_asks("Host: x\r\nX-Hero-Flow: f\r\n").box
+    for lines in ["x-hero-source: 44d::1", "X-Hero-Person:\r\n", "x-proxy-auth-method: none", "x-hero-something: 1", "x-hero-claims: admin"] { let w = who_asks(lines); assert !w.box && !w.admin }
+    let known = who_asks("X-Hero-Peer: $key\r\n")
+    assert known.router_key == .Some(key.clone()) && !known.anonymous
+    assert who_asks("x-hero-peer: $key\r\nx-hero-admission: open\r\n").anonymous
+    assert who_asks("x-hero-peer: $key\r\nx-proxy-auth-method: none\r\n").anonymous
+    assert !who_asks("x-hero-peer: $key\r\nx-proxy-auth-method: remote\r\n").anonymous
+    let ann = "0123456789abcdef0123456789abcdef01234567"
+    let signed_in = who_asks("x-hero-person: $ann\r\nx-proxy-auth-method: password\r\n")
+    assert !signed_in.anonymous && signed_in.user_key == .Some(ann.clone())
+    // The stamp of the open door without a key names nobody.
+    for lines in ["x-hero-user: ann", "x-hero-person: ann"] { assert who_asks(lines).user_key is .None && !who_asks(lines).box }
+    assert who_asks("x-hero-person: $ann\r\nx-hero-admission: open\r\n").user_key is .None
+}

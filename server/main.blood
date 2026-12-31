@@ -41,6 +41,13 @@ priv fn listen(all: engine.Models, book: embedder.usage.Book, server: rpcbin.Ser
     provide { engine.Engine.Here(all) } { provide { App(book, pid) } { rpcbin.serve_until_told(server, bus, watch) } }
 }
 
+/// Beside the calls: the same models by the addresses of the web.
+priv fn listen_web(all: engine.Models, book: embedder.usage.Book, rpc_bin: str, stop: std.sync.Channel<http.ServerHandle>)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
+{
+    provide { engine.Engine.Here(all) } { embedder.web.serve(embedder.web.place(rpc_bin), book, stop) }
+}
+
 /// Beside the calls: the models that are not there yet.
 priv fn fetch(all: engine.Models) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     while all.fetch_all() > 0 { if (try std.tasks.sleep(std.time.millis(AGAIN_SECS.to_i64() * 1000))) is .Err(_) { return () } }
@@ -84,11 +91,18 @@ priv fn serve(about: command_line.About) -> u8
         defer embedder.usage.Book.close(move book)
         let watch = rpcbin.stop_signals()?
         let pid = std.sys.Process.pid().to_u64()
+        let stop: std.sync.Channel<http.ServerHandle> = std.sync.Channel.new(1)
+        defer std.sync.Channel.close_drain(move stop) { move h => h.release() }
         let code: u8 = scope {
             let fetching = fork { fetch(all) }
             let tidying = fork { tidy(all) }
             let writing = fork { keep_books(book, router) }
+            let web = fork { listen_web(all, book, server.path, stop) }
             let code = listen(all, book, server, pid, watch)
+            // It ends what it is at: a rerank is a second or two.
+            stop.close()
+            while stop.try_recv() is .Ok(h) { h.shutdown(); h.release() }
+            std.tasks.Task.join_ok(move web)
             // A download can take an hour, and nothing is lost when it stops here.
             if all.progress().current != "" { std.sys.Process.exit(code) }
             std.tasks.Task.cancel(move fetching)

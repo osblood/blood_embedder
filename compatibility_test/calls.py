@@ -18,6 +18,34 @@ def r(_domain, _method, **request):
     return [_domain, _method, {"request": request}]
 
 
+def web_calls():
+    """The web addresses. Of a refusal Rust's words are compared when it says it in JSON."""
+    key = "ab" * 32
+    ask = lambda what, body=None, **headers: ["web", what, {"body": body, "headers": {k.replace("_", "-"): v for k, v in headers.items()}}]
+    out = [ask("GET /v1/models"), ask("GET /health.json"), ask("GET /nothing"), ask("GET /v1/embeddings"), ask("POST /v1/models", {})]
+    for model in ("", None, "bekko-a8m", "bge-small-q1", "bge-small-q2", "bge-base-q3", "bge-base-q4", "gte-multilingual-base", "text-embedding-3-small", "text-embedding-3-large", "bge-small", "bge-base"):
+        for form in (None, "float", "base64"):
+            out.append(ask("POST /v1/embeddings", {"model": model, "input": TALK, "encoding_format": form}))
+        out.append(ask("POST /v1/embeddings", {"model": model, "input": texts.long(1500)}))
+    e = "POST /v1/embeddings"
+    for body in ({"input": TALK[0]}, {"input": TALK[0], "dimensions": 384}, {"input": TALK[0], "dimensions": 100}, {"input": "", "user": "me"}, {"input": ["", " "]}, {"input": []}, {"input": "a", "model": "gpt-4"}, {"input": "a", "model": 3},
+                 {"input": "a", "encoding_format": "int8"}, {"input": [1, 2]}, {"input": None}, {}, [], "{", "", {"input": "a", "dimensions": -1}, {"input": ["x"] * 257}, {"input": "x" * 500_001}, {"input": "a", "dimensions": 384.5}):
+        out.append(ask(e, body))
+    out.append(ask(e, {"input": "a"}, content_type="text/plain"))
+    for headers in ({"x_hero_peer": key}, {"x_hero_peer": key, "x_hero_admission": "open"}, {"x_hero_peer": "short"}, {"x_hero_person": "0123456789" * 4}, {"x_hero_person": "ann"}, {"x_hero_person": ""}, {"x_hero_user": "ann"}, {"x_hero_peer": key, "x_proxy_auth_method": "none"}, {"x_hero_flow": "f"}):
+        out.append(ask(e, {"input": "a relayed call"}, **headers))
+    k = "POST /v1/rerank"
+    for query in (TALK[2], "What do I need for pasta?", "facture impayée"):
+        for more in ({}, {"top_n": 3}, {"top_n": 0}, {"top_n": 99, "model": "another"}):
+            out.append(ask(k, {"query": query, "documents": TALK, **more}))
+        out.append(ask(k, {"query": query, "documents": [{"text": t, "title": "x"} for t in TALK[:5]]}))
+        # Each passage alone: there Rust rounds nothing else with it, so the scores themselves are compared.
+        out += [ask(k, {"query": query, "documents": [t]}) for t in TALK]
+    for body in ({"query": "", "documents": ["a"]}, {"query": "q", "documents": []}, {"documents": ["a"]}, {"query": "q"}, {"query": "q", "documents": [{"x": 1}]}, {"query": "q", "documents": ["a"], "top_n": -1}, "x"):
+        out.append(ask(k, body))
+    return out
+
+
 def all_calls():
     out = [["admin", m, {}] for m in ("health", "system_ping", "models_list")]
     short, many = texts.short(), texts.many(60)
@@ -79,4 +107,4 @@ def all_calls():
         r("classify", "intent", text="a", capabilities=[]), r("cluster", "cluster", texts=[]), r("cluster", "cluster", texts=[], method="dbscan"), r("cluster", "cluster", texts=["one"]), r("cluster", "deduplicate", texts=[], threshold=0.5),
         r("keywords", "keywords", text="", top_k=0, ngram_max=0, diversity=0.0), r("similarity", "nearest", query="a", candidates=["b"], top_k=0),
     ]
-    return out
+    return out + web_calls()

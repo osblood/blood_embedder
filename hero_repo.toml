@@ -19,7 +19,7 @@ status = "construction"
 prefix = ""
 purpose = ["rpc"]
 implementation = "other"
-# It has one socket, rpc_bin.sock, and that is not declared: hero_router would take another name than
+# Its sockets, rpc_bin.sock and rest.sock (the API of OpenAI), are not declared: hero_router would take another name than
 # `rpc` as another service. Without one it takes the name of the repo.
 sockets = []
 dioxuswidgets = []

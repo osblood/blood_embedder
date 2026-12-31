@@ -21,13 +21,13 @@ class Router(http.client.HTTPConnection):
     def __init__(self):
         super().__init__("x")
 
-    def connect(self):
+    def connect(self, to="hero_router/rpc.sock"):
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(60)
-        self.sock.connect(str(SOCKETS / "hero_router/rpc.sock"))
+        self.sock.connect(str(SOCKETS / to))
 
-    def ask(self, domain, method, params):
-        self.request("POST", f"/local/blood_embedder/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"content-type": "application/json"})
+    def ask(self, domain, method, params, service="blood_embedder"):
+        self.request("POST", f"/local/{service}/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"content-type": "application/json"})
         return json.loads(self.getresponse().read())
 
     def call(self, domain, method, **request):
@@ -73,7 +73,7 @@ def stop_and_start():
     run("--restart")
     until("it answers after a restart", works)
     run("--stop")
-    assert not SOCKET.exists(), "a stopped server left its socket"
+    assert not SOCKET.exists() and not SOCKET.with_name("rest.sock").exists(), "a stopped server left a socket"
     run("--status", code=3)
     run("--start")
     until("it answers after a start", works)
@@ -82,7 +82,7 @@ def stop_and_start():
 def killed():
     old = server_pid()
     os.kill(old, signal.SIGKILL)
-    until("hero_proc starts it again", lambda: server_pid() != old and works())
+    until("hero_proc starts it again", lambda: server_pid() != old and works() and web("GET", "/v1/models")[0] == 200)
 
 
 def many():
@@ -124,9 +124,49 @@ def refused():
     assert works()
 
 
+def web(verb, path, body=None, **headers):
+    c = Router()
+    c.connect = lambda: Router.connect(c, "blood_embedder/rest.sock")
+    c.request(verb, path, body if body is None else json.dumps(body), {"content-type": "application/json", **headers})
+    r = c.getresponse()
+    return r.status, json.loads(r.read() or "null")
+
+
+def web_addresses():
+    """The web addresses are the same models, also while a long call runs, and hero_router uses them as an AI connection."""
+    some = texts.SENTENCES[:4]
+    status, got = web("POST", "/v1/embeddings", {"input": some})
+    near = lambda rows: all(abs(a - b) < 1e-6 for x, y in zip(rows, got["data"], strict=True) for a, b in zip(x["values"], y["embedding"], strict=True))
+    assert status == 200 and near(Router().call("embed", "embed", texts=some)["embeddings"])
+    with ThreadPoolExecutor(33) as pool:
+        long = [pool.submit(web, "POST", "/v1/rerank", {"query": some[0], "documents": texts.SENTENCES * 3}) for _ in range(8)]
+        t = time.time()
+        assert web("GET", "/health.json")[0] == 200 and time.time() - t < 0.5, "a long call holds up the others"
+        same = list(pool.map(lambda _: web("POST", "/v1/embeddings", {"input": some}), range(200)))
+        assert all(a == (200, got) for a in same) and all(f.result()[0] == 200 for f in long)
+    c = Router()
+    def ai(method, params):
+        a = c.ask("aimodels", method, params, "hero_router")
+        assert "result" in a, f"{method}: {a}"
+        return a["result"]
+    names = [("test_blood_embedder", "embedding", "bekko-a8m"), ("test_blood_embedder_rank", "rerank", "gte-multilingual-reranker-base")]
+    made = []
+    try:
+        made.append(("ai_connection_delete", ai("ai_connection_set", {"data": {"name": "test_blood_embedder", "endpoint": "service:blood_embedder/rest", "protocol": "openai", "key_name": "", "description": "", "disabled": False}})))
+        for name, kind, model in names:
+            made.append(("ai_model_delete", ai("ai_model_set", {"data": {"name": name, "kind": kind, "model": model, "connection": "test_blood_embedder", "providers": []}})))
+        v = ai("ai_embed", {"req": {"name": names[0][0], "texts": some, "model": "", "dimensions": 0, "call_id": ""}})["vectors"]
+        assert near(v)
+        r = ai("ai_rerank", {"req": {"name": names[1][0], "query": some[2], "documents": some, "top_n": 0, "call_id": ""}})["results"]
+        assert r[0]["index"] == 2 and len(r) == 4, r
+    finally:
+        for method, sid in reversed(made):
+            ai(method, {"sid": sid})
+
+
 def main():
     until("it answers", works)
-    for part in (command_line, refused, many, stop_and_start, killed):
+    for part in (command_line, refused, web_addresses, many, stop_and_start, killed):
         t = time.time()
         part()
         print(f"ok {part.__name__} ({time.time() - t:.1f} s)", flush=True)

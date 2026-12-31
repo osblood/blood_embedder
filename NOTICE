@@ -1,3 +1,9 @@
+blood_embedder
+Copyright 2026 Incubaid NV, Belgium
+
+Written by Incubaid NV, Belgium, and first published in December 2026.
+Licensed under the Apache License, Version 2.0: see LICENSE.
+
 Parts of this repo follow the work of others.
 
 1. whatlang 0.18 (https://github.com/greyblake/whatlang-rs): the trigrams of each language, in lib/language/tables.blood,

@@ -36,7 +36,20 @@ All 21 methods of the seven domains: `admin`, `classify`, `cluster`, `embed`, `e
 | `rerank` | gte-multilingual-reranker-base, 8 bits | a score | which passage answers the question |
 | `extract_entities` | bert-base-NER and deberta-ai4privacy | labels | names, and private data |
 
-**There is no HTTP.** The Rust service also serves `/v1/embeddings`, `/v1/rerank` and `/v1/models` on `rest.sock`, for programs that speak the API of OpenAI. Such a program must call the methods `embed`, `rerank` and `models_list`, or go through a service that has that API. In our repos only an AI connection of `hero_router` with the address `service:hero_provider_embedder/rest` works that way.
+## The web addresses
+
+For programs that speak the API of OpenAI, on `~/hero/var/sockets/local/blood_embedder/rest.sock`, as with the Rust service:
+
+| | |
+|---|---|
+| `POST /v1/embeddings` | `model` (none: the default), `input` (a text or a list), `encoding_format` (`float` or `base64`), `dimensions` (only the model's own) |
+| `POST /v1/rerank` | `query`, `documents` (texts, or objects with a `text`), `top_n` |
+| `GET /v1/models` | the names, also `text-embedding-3-small` (level 2) and `text-embedding-3-large` (level 4) |
+| `GET /health.json`, `/heroservice.json` | whether it runs, and what it is |
+
+An AI connection of `hero_router` uses them with the endpoint `service:blood_embedder/rest` and the protocol `openai`; its functions `ai_embed` and `ai_rerank` then come here.
+
+A program of this Hero has no limits. When a relay names the caller in a header (`x-hero-*`, `x-proxy-*`) the limits are those of the other calls. What differs from Rust: such a caller is never taken for an admin; one that only gives an address (`x-hero-source`) gets 401; and any relay header takes the rights of this Hero away. Eight requests are worked on at once, 256 may be there, and above that the answer is 503.
 
 ## Screens
 
@@ -107,7 +120,7 @@ In the comparison of 31 December 2026: 1,137 calls, 57 with another answer, each
 - Levels 1 and 3: Rust calculates with 16 bits, we with the same weights in 32.
 - `deduplicate` with the threshold 1.0 finds all equal texts. Rust misses some by a rounding.
 - `detect_language`: when several languages fit equally badly (sure: 0), another one can come first.
-- No REST, see above. No separate worker processes either: `mem_info` lists none. `ort_info` says that ONNX Runtime is not installed.
+- No separate worker processes: `mem_info` lists none. `ort_info` says that ONNX Runtime is not installed.
 - What was used is written under the name `blood_embedder`, once a second.
 - Names, private data and all error codes and texts were the same in every call.
 
@@ -147,6 +160,6 @@ What makes the difference is mostly how the work is cut: Rust fills texts up to 
 
 "All" also counts the parts of the model files that are mapped, which Linux can take back at any time. The program is 2.5 MB; Rust 22.0 MB and `libonnxruntime.so`.
 
-## Licence of others
+## Licence
 
-What we took from whatlang and tokenizers, with their licences: [NOTICE](NOTICE).
+Apache License 2.0, copyright 2026 Incubaid NV, Belgium: [LICENSE](LICENSE), [NOTICE](NOTICE). Parts follow whatlang (MIT) and the tokenizers of Hugging Face (Apache 2.0): see the notice too. The models are not in this repo, and each has its own licence.

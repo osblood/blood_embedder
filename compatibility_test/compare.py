@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The same calls to hero_provider_embedder (Rust) and blood_embedder, each in a container with a small Hero of its own.
 Prints where the answers differ.
-    compare.py [--again | --only-blood] [--all]     --again compares the answers of the last time, --only-blood those of Rust; --all also shows what is right"""
-import base64, json, math, sys
+    compare.py [--again | --only-blood] [--all]     --again compares the answers of the last time, --only-blood those of Rust; --all also shows what is right,
+    --web: only the web addresses"""
+import base64, json, math, struct, sys
 
 import calls
 from box import Box, REPO
@@ -12,6 +13,7 @@ WORK = REPO / "target/compatibility"
 # Levels 1 and 3 round to 8 bits in the answer itself.
 NEAR, NEAR_SMALL, NEAR_ROUND = 0.9999, 0.95, 0.9997
 # How far a score, a share or a confidence may be off.
+NEAR_SCORE = 0.25  # of the reranker, whose scores go from about -3.3 to 3
 OFF, OFF_SMALL, OFF_ROUND = 2e-4, 0.08, 1e-3
 
 
@@ -59,9 +61,13 @@ def ranked_alike(x, y):
     both = [i for i in x if i in y]
     if not both or max(x, key=x.get) != max(y, key=y.get) or 2 * len(both) < len(x):
         return False
+    return correlation(x, y) > 0.85
+
+
+def correlation(x, y):
+    both = [i for i in x if i in y]
     mx, my = (sum(v[i] for i in both) / len(both) for v in (x, y))
-    up = sum((x[i] - mx) * (y[i] - my) for i in both)
-    return up > 0.85 * (sum((x[i] - mx) ** 2 for i in both) * sum((y[i] - my) ** 2 for i in both)) ** 0.5
+    return sum((x[i] - mx) * (y[i] - my) for i in both) / (sum((x[i] - mx) ** 2 for i in both) * sum((y[i] - my) ** 2 for i in both)) ** 0.5
 
 
 def reason(method, ask, a, b, diff, worst):
@@ -79,9 +85,47 @@ def reason(method, ask, a, b, diff, worst):
     return None
 
 
+def floats(e):
+    if isinstance(e, str):
+        raw = base64.b64decode(e)
+        return struct.unpack(f"<{len(raw) // 4}f", raw)
+    return e
+
+
+def web_difference(what, a, b):
+    """Of one of the web addresses. The words of a refusal count when Rust says them in JSON."""
+    if a["status"] != b["status"]:
+        return [f"status {a['status']} {str(a)[:200]} | {b['status']} {str(b)[:200]}"], 1.0
+    if "health" in what or "body" not in a:
+        return [] if "body" in b else ["blood does not answer in JSON"], 1.0
+    a, b = a["body"], json.loads(json.dumps(b["body"]).replace("blood_embedder", "hero_provider_embedder"))
+    worst = 1.0
+    if "error" not in a and "embeddings" in what:
+        small = a["model"] == "gte-multilingual-base"
+        x, y = ([e.pop("embedding") for e in v["data"]] for v in (a, b))
+        if [type(e) for e in x] != [type(e) for e in y]:
+            return ["another form of vector"], 1.0
+        worst = min(cosine(floats(i), floats(j)) for i, j in zip(x, y))
+        if len(x) != len(y) or worst < (0.9 if small else NEAR_ROUND):
+            return [f"vectors: {len(x)} and {len(y)}, the farthest {worst:.6f}"], worst
+    if "error" not in a and "rerank" in what:
+        x, y = ({r["index"]: r["relevance_score"] for r in v["results"]} for v in (a, b))
+        # One pair alone: the score itself. In a list Rust rounds all together, so of two that are near either may be first.
+        first = lambda p, q: max(p, key=p.get) in q and q[max(p, key=p.get)] > max(q.values()) - NEAR_SCORE
+        if x and not (len(x) == len(y) and (abs(x[0] - y[0]) < NEAR_SCORE if list(x) == [0] == list(y) else first(x, y) and first(y, x))):
+            return [f"scores {x} | {y}"], 1.0
+        if set(x) != set(y) or len(x) > 3 and correlation(x, y) < 0.85:
+            return [f"scores that do not go together {x} | {y}"], 1.0
+        if any(v["results"] != sorted(v["results"], key=lambda r: -r["relevance_score"]) for v in (a, b)):
+            return ["not in the order of the scores"], 1.0
+        for v in (a, b):  # the order of near ones may differ, and so which are the first few
+            v["results"] = [len(v["results"])] + [sorted(r) for r in v["results"]] + [r["document"] for r in sorted(v["results"], key=lambda r: r["index"])] * (len(x) in (5, 12))
+    return difference(a, b, OFF), worst
+
+
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
-    asked = list(calls.all_calls())
+    asked = calls.web_calls() if "--web" in sys.argv else calls.all_calls()
     if "--again" not in sys.argv:
         for who in ("rust", "blood"):
             if f"--only-{'blood' if who == 'rust' else 'rust'}" not in sys.argv:
@@ -90,6 +134,15 @@ def main():
     wrong, near, table, known = 0, {}, {}, {}
     for (domain, method, params), (a, ta), (b, tb) in zip(asked, rust, blood, strict=True):
         ask = params.get("request", {})
+        if domain == "web":
+            diff, worst = web_difference(method, a, b)
+            t = table.setdefault(f"web {method}", [0, 0])
+            t[0] += 1
+            if diff:
+                wrong += 1
+                t[1] += 1
+                print("web", method, json.dumps(params, ensure_ascii=False)[:200], *diff[:3], sep="\n   ")
+            continue
         q = ask.get("quality", 0)
         # Small numbers: level 5 and the reranker.
         small = q == 5 or method == "rerank"
