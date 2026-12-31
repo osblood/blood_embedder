@@ -7,8 +7,8 @@ Package {
     deps: [
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
-        // The web addresses, on rest.sock.
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        // The addresses of the web, as calls: hero_proxy speaks HTTP.
+        Dep { name: "webrpc", caps: [.Fs, .Net, .Clock, .Random] },
         Dep { name: "tensor", source: .Path { path: "../lib/tensor" }, allow_ffi: true },
         Dep { name: "engine", source: .Path { path: "../lib/engine" }, allow_ffi: true, caps: [.Fs, .Process] },
         Dep { name: "meaning", source: .Path { path: "../lib/meaning" } },

@@ -1,24 +1,23 @@
-/// The web addresses, for programs that speak the API of OpenAI: an AI connection of hero_router with the address
-/// `service:blood_embedder/rest`, for one. They are on a socket of their own, `rest.sock`, beside `rpc_bin.sock`.
+/// The addresses of the web, for programs that speak the API of OpenAI. There is no HTTP here: a request comes as a call of
+/// the domain `http`, from hero_proxy or another caller.
 namespace embedder.web
 
-priv const HEALTH: u32 = 1
-priv const ABOUT: u32 = 2
-priv const MODELS: u32 = 3
-priv const EMBEDDINGS: u32 = 4
-priv const RERANK: u32 = 5
-/// What a page of another site asks first; for each address one more.
-priv const MAY: u32 = 10
-/// So many requests are worked on at the same time; as many more wait, and what is above that gets 503.
-priv const WORKERS: u64 = 8
-priv const MOST_WAITING: u64 = 256
-priv const PATHS: [str; 5] = ["/health.json", "/heroservice.json", "/v1/models", "/v1/embeddings", "/v1/rerank"]
+priv fn reply(status: u16, text: str) -> webrpc.Reply {
+    let r = webrpc.json(text)
+    r.status = status
+    r.headers.push(webrpc.header("access-control-allow-origin", "*"))
+    r
+}
 
-priv fn json(status: u16, text: str) -> http.Response { http.Response.bytes(status, std.bytes.of_str(text)).with_content_type("application/json").with_header("access-control-allow-origin", "*") }
+priv fn refuse(n: No) -> webrpc.Reply {
+    let r = reply(n.status, no_text(n))
+    if n.wait is .Some(s) { r.headers.push(webrpc.header("retry-after", "$s")) }
+    r
+}
 
-priv fn refuse(n: No) -> http.Response {
-    let r = json(n.status, no_text(n))
-    if n.wait is .Some(s) { r.with_header("retry-after", "$s") } else { r }
+/// What may be done with an address; none: there is no such address.
+priv fn verb_of(path: str) -> Option<str> {
+    match path { "/health.json" | "/v1/models" => .Some("GET"), "/v1/embeddings" | "/v1/rerank" => .Some("POST"), _ => .None }
 }
 
 /// What the limits say, as a status of HTTP: their codes are that already.
@@ -30,7 +29,7 @@ priv fn not_let_in(f: rpcbin.Fault) -> No {
 
 priv fn embeddings(body: [u8]) -> str needs { engine.Engine, embedder.usage.Usage } fails { No } {
     let q = texts_of(body)?
-    let call = embedder.usage.Usage.enter("rest:/v1/embeddings", embedder.texts.bytes(q.texts), q.texts.len(), std.u64.MAX) catch { f => fail not_let_in(f) }
+    let call = embedder.usage.Usage.enter("http:/v1/embeddings", embedder.texts.bytes(q.texts), q.texts.len(), std.u64.MAX) catch { f => fail not_let_in(f) }
     let level = check_texts(mut q)?
     let m = engine.Engine.models()[level - 1].clone()
     check_wide(q, m.id, m.plan.wide)?
@@ -45,7 +44,7 @@ priv fn embeddings(body: [u8]) -> str needs { engine.Engine, embedder.usage.Usag
 
 priv fn rerank(body: [u8]) -> str needs { engine.Engine, embedder.usage.Usage } fails { No } {
     let q = passages_of(body)?
-    let call = embedder.usage.Usage.enter("rest:/v1/rerank", q.question.len() + embedder.texts.bytes(q.texts), q.texts.len(), std.u64.MAX) catch { f => fail not_let_in(f) }
+    let call = embedder.usage.Usage.enter("http:/v1/rerank", q.question.len() + embedder.texts.bytes(q.texts), q.texts.len(), std.u64.MAX) catch { f => fail not_let_in(f) }
     check_passages(q)?
     let scores = engine.Engine.rerank(q.question, q.texts) catch {
         engine.Trouble.Missing => fail No { status: 503, text: "Reranker model not loaded" },
@@ -58,70 +57,40 @@ priv fn rerank(body: [u8]) -> str needs { engine.Engine, embedder.usage.Usage } 
     ranked_text(q, scores, order, engine.Engine.models()[engine.RERANKER].id, words(embedder.texts.before(q.question, q.texts)))
 }
 
-/// The lines of the head of a request. What is not text is taken for a relay that nobody can read, and never for this Hero.
-priv fn lines_of(req: http.Request) -> str {
-    let at = req.head.headers
-    std.text.from_utf8(req.rx.view_of()[at.off.to_u64()..at.off.to_u64() + at.len.to_u64()].to_vec()) ?? "x-hero-source:"
+priv fn answer_of(ask: webrpc.Ask) -> webrpc.Reply needs { engine.Engine, embedder.usage.Usage } fails { No } {
+    let .Some(verb) = verb_of(ask.path) else { fail No { status: 404, text: "there is no such address here" } }
+    // What a page of another site asks first.
+    if ask.method == "OPTIONS" {
+        let r = reply(200, "")
+        for name in ["access-control-allow-methods", "access-control-allow-headers"] { r.headers.push(webrpc.header(name, "*")) }
+        return r
+    }
+    if ask.method != verb && !(ask.method == "HEAD" && verb == "GET") {
+        let r = refuse(No { status: 405, text: "this address takes another method" })
+        r.headers.push(webrpc.header("allow", "$verb, OPTIONS"))
+        return r
+    }
+    if verb == "POST" {
+        if !(ask.header("content-type") ?? "").lower().contains("json") { fail No { status: 415, text: "send the body as application/json" } }
+        if ask.body.len() > rpcbin.MAX_CALL { fail No { status: 413, text: "a body is at most ${rpcbin.MAX_CALL} bytes" } }
+    }
+    reply(200, match ask.path {
+        "/health.json" => "{\"status\":\"ok\",\"service\":\"${embedder.NAME}\",\"version\":\"${embedder.VERSION}\",\"models_ready\":true}",
+        "/v1/models" => models_text(engine.Engine.models(), embedder.NAME, engine.Engine.states()[engine.RERANKER].available),
+        "/v1/embeddings" => embeddings(ask.body)?,
+        _ => rerank(ask.body)?,
+    })
 }
 
-priv layer Work(book: embedder.usage.Book): http.WorkerHandler needs { engine.Engine, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == MODELS {
-            return .Reply(json(200, models_text(engine.Engine.models(), embedder.NAME, engine.Engine.states()[engine.RERANKER].available)))
-        }
-        let kind = req.header("content-type") ?? ""
-        if !kind.lower().contains("json") { return .Reply(refuse(No { status: 415, text: "send the body as application/json" })) }
-        provide { rpcbin.Caller.Is(who_asks(lines_of(req))) } { provide { embedder.usage.Usage.Live(book) } {
-            .Reply(try { json(200, if meta.route_id == EMBEDDINGS { embeddings(req.body_bytes())? } else { rerank(req.body_bytes())? }) } catch { n => refuse(n) })
+/// Who asks. Through a door of hero_proxy the caller is only the proxy, and the visitor is nobody we know.
+pub fn who_asks(ask: webrpc.Ask, who: rpcbin.SessionInfo) -> rpcbin.SessionInfo {
+    if webrpc.through_a_door(ask) { rpcbin.SessionInfo { box: false, admin: false, anonymous: true, user_key: .None, ..who.clone() } } else { who.clone() }
+}
+
+pub layer Site.Models(book: embedder.usage.Book): webrpc.Site needs { engine.Engine, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    fn answer(ask: webrpc.Ask) -> webrpc.Reply fails { rpcbin.Fault } {
+        provide { rpcbin.Caller.Is(who_asks(ask, rpcbin.Caller.who())) } { provide { embedder.usage.Usage.Live(book, true) } {
+            try { answer_of(ask)? } catch { n => refuse(n) }
         } }
-    }
-}
-
-priv layer Paths: http.Exchange {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add_with_plan(.Get, PATHS[0], HEALTH, .Discard)?
-        b.add_with_plan(.Get, PATHS[1], ABOUT, .Discard)?
-        b.add_with_plan(.Get, PATHS[2], MODELS, .Worker { max_bytes: .Some(0) })?
-        b.add_with_plan(.Post, PATHS[3], EMBEDDINGS, .Worker { max_bytes: .Some(rpcbin.MAX_CALL) })?
-        b.add_with_plan(.Post, PATHS[4], RERANK, .Worker { max_bytes: .Some(rpcbin.MAX_CALL) })?
-        for i in 0..PATHS.len() { b.add_with_plan(.Options, PATHS[i], MAY + i.to_u32(), .Discard)? }
-    }
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(match meta.route_id {
-            HEALTH => json(200, "{\"status\":\"ok\",\"service\":\"${embedder.NAME}\",\"version\":\"${embedder.VERSION}\",\"models_ready\":true}"),
-            ABOUT => json(200, "{\"protocol\":\"rest\",\"name\":\"${embedder.NAME}\",\"title\":\"Blood Embedder REST\",\"version\":\"${embedder.VERSION}\",\"description\":\"OpenAI-compatible embeddings REST interface.\",\"socket\":\"rest\"}"),
-            _ => if meta.match_status == 200 { json(200, "").with_header("access-control-allow-methods", "*").with_header("access-control-allow-headers", "*") } else if req.match_status == 405 { refuse(No { status: 405, text: "this address takes another method" }).with_header("allow", req.allow) } else { refuse(No { status: 404, text: "there is no such address here" }) },
-        })
-    }
-}
-
-/// `rest.sock`, beside the socket of the calls.
-pub fn place(rpc_bin: str) -> str { "${rpc_bin[0..rpc_bin.len() - "rpc_bin.sock".len()]}rest.sock" }
-
-/// Serves until `stop` has the handle taken out and shut down. `stop` gets it as soon as the socket is there.
-pub fn serve(path: str, book: embedder.usage.Book, stop: std.sync.Channel<http.ServerHandle>)
-    needs { engine.Engine, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
-{
-    try {
-        std.sys.Fs.make_dir_all(path[0..path.len() - "/rest.sock".len()])?
-        // One that was killed leaves its socket. Only one that nobody answers on is removed.
-        if std.sys.Fs.exists(path)? {
-            try { std.sys.Net.close_quiet(provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }) } catch { _ => std.sys.Fs.remove(path)? }
-        }
-        let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: MOST_WAITING }, workers: std.num.min(WORKERS, http.WorkerPool.max_workers()), max_response_bytes: rpcbin.MAX_ANSWER })?
-        defer pool.release()
-        let listener = provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(path, 1024, 0o660)? }
-        defer { std.sys.Fs.remove(path) ?? () }
-        let (server, handle) = http.BoundServer.from_listener(move listener, .Unix { path: path.clone() }, http.ServerConfig { config: http.Config { max_body: rpcbin.MAX_CALL } })
-        if stop.try_send(move handle) is .Err(back) { match move back { .Full { item } | .Closed { item } => item.release() } }
-        provide { http.SseHub.None, Work(book) } { scope {
-            let working = fork { pool.run() }
-            defer { pool.close(); std.tasks.Task.join_ok(move working) }
-            provide { Paths, http.WorkerLane.FromPool(pool), http.Ticker.None, http.PipeLane.None, std.sys.Unix.Live } { server.run_unix()? }
-        } }
-    } catch {
-        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("${embedder.NAME}: cannot serve $path: $kind"),
-        http.WorkerLimitExceeded { requested, limit } => std.sys.Stdio.eprintln("${embedder.NAME}: cannot serve $path: $requested workers, and at most $limit"),
-        e => std.sys.Stdio.eprintln("${embedder.NAME}: cannot serve $path: two addresses in the program are the same: ${std.text.show(e)}"),
     }
 }

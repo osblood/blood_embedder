@@ -1,9 +1,5 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["server", "lib/rpcbin", "lib/command_line", "lib/tensor", "lib/onnx_file", "lib/encoder", "lib/tokens", "lib/engine", "lib/language", "lib/limits", "lib/meaning"]
-    grants: [
-        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] },
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] },
-    ]
+    members: ["server", "lib/rpcbin", "lib/command_line", "lib/webrpc", "lib/tensor", "lib/onnx_file", "lib/encoder", "lib/tokens", "lib/engine", "lib/language", "lib/limits", "lib/meaning"]
+    grants: []
 }

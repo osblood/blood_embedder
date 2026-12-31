@@ -73,7 +73,8 @@ priv fn refused(r: limits.Refusal) -> rpcbin.Fault {
 }
 
 /// Who calls: a name for the books, the class, and for a caller with limits who that is.
-priv fn named(who: rpcbin.SessionInfo) -> (str, str, Option<limits.Caller>) fails { rpcbin.Fault } {
+/// `visitors`: a caller without any name is let in, and all of those have the limits of one stranger together.
+priv fn named(who: rpcbin.SessionInfo, visitors: bool) -> (str, str, Option<limits.Caller>) fails { rpcbin.Fault } {
     if who.box { return ("local", "box", .None) }
     let key: Option<str> = if who.router_key is .Some(k) { if limits.is_key(k) { .Some(k.lower()) } else { .None } } else { .None }
     if who.admin {
@@ -86,6 +87,7 @@ priv fn named(who: rpcbin.SessionInfo) -> (str, str, Option<limits.Caller>) fail
         return (id.clone(), if who.anonymous { "default" } else { "named" }, .Some(limits.Caller { id, key: .Some(k), known: !who.anonymous }))
     }
     if who.user_key is .Some(u) { return ("user:$u", "named", .Some(limits.Caller { id: "user:$u", key: .None, known: true })) }
+    if visitors && who.anonymous { return ("visitors", "default", .Some(limits.Caller { id: "visitors", key: .None, known: false })) }
     fail rpcbin.Fault { status: 1, code: 401, text: if who.anonymous { "admitted through the open door but no caller key" } else { "caller names neither a key, a user nor a source" } }
 }
 
@@ -115,9 +117,9 @@ priv fn ask_rows(router: rpcbin.Peer, name: str) -> Vec<(str, str)> needs { std.
     [(s.key.clone(), s.value.clone()) for s in all]
 }
 
-pub layer Usage.Live(b: Book): Usage needs { rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+pub layer Usage.Live(b: Book, visitors: bool): Usage needs { rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     fn enter(method: str, bytes: u64, units: u64, most: u64) -> Ticket fails { rpcbin.Fault } {
-        let (caller, class, limited) = named(rpcbin.Caller.who())?
+        let (caller, class, limited) = named(rpcbin.Caller.who(), visitors)?
         let at = std.sys.Clock.wall().ns / 1_000_000
         // An admin by a key is in the totals of the day, as every caller with limits is.
         let t = Ticket { caller, class: class.clone(), group: if class == "admin" { "ADMIN" } else { "" }, method: method.clone(), units, totals: class == "admin", at: at / 1000 }

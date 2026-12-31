@@ -2,12 +2,13 @@
 # The program is hembed (server/): the server and the command line. The service has the name blood_embedder.
 NAME     = hembed
 CONTRACT = hero_provider_embedder
+override OSCHEMA = scripts/oschema.sh
 COMPAT_CMD = python3 compatibility_test/compare.py
 
 ##@ blood_embedder
 .PHONY: contract clients kernels performance screens test-screens
 contract: ## Copy the contract again from ../hero_provider_embedder, not the screens: those are ours. Commit it by itself
-	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_provider_embedder/services/hero_provider_embedder/ services/hero_provider_embedder/
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 --exclude=/oschemas/http ../hero_provider_embedder/services/hero_provider_embedder/ services/hero_provider_embedder/
 	@git status --short services
 
 kernels: ## Write lib/tensor/kernels.blood again, after a change of scripts/kernels.py

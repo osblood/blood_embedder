@@ -38,18 +38,22 @@ All 21 methods of the seven domains: `admin`, `classify`, `cluster`, `embed`, `e
 
 ## The web addresses
 
-For programs that speak the API of OpenAI, on `~/hero/var/sockets/local/blood_embedder/rest.sock`, as with the Rust service:
+For programs that speak the API of OpenAI. **The service has no HTTP of its own:** the addresses are the domain `http` on `rpc_bin.sock`, and `hproxy` ([blood_proxy](https://forge.ourworld.tf/blood_code/blood_proxy)) speaks HTTP for it. One command gives them a name on the web:
+
+```bash
+hproxy open embedder.example.org blood_embedder
+```
 
 | | |
 |---|---|
 | `POST /v1/embeddings` | `model` (none: the default), `input` (a text or a list), `encoding_format` (`float` or `base64`), `dimensions` (only the model's own) |
 | `POST /v1/rerank` | `query`, `documents` (texts, or objects with a `text`), `top_n` |
 | `GET /v1/models` | the names, also `text-embedding-3-small` (level 2) and `text-embedding-3-large` (level 4) |
-| `GET /health.json`, `/heroservice.json` | whether it runs, and what it is |
+| `GET /health.json` | whether it runs |
 
-An AI connection of `hero_router` uses them with the endpoint `service:blood_embedder/rest` and the protocol `openai`; its functions `ai_embed` and `ai_rerank` then come here.
+**All visitors of a door are one stranger together:** 60 calls a minute, 5,000 texts a day and 256 KB a call (see the settings below), whatever they write in their headers. Without a door nobody from outside comes in. A program of this Hero has no limits.
 
-A program of this Hero has no limits. When a relay names the caller in a header (`x-hero-*`, `x-proxy-*`) the limits are those of the other calls. What differs from Rust: such a caller is never taken for an admin; one that only gives an address (`x-hero-source`) gets 401; and any relay header takes the rights of this Hero away. Eight requests are worked on at once, 256 may be there, and above that the answer is 503.
+An AI connection of `hero_router` uses them with the endpoint `service:blood_embedder/rpc_bin` and the protocol `openai`; its functions `ai_embed` and `ai_rerank` then come here. This needs a `blood_router` of 31 December 2026 or later.
 
 ## Screens
 
@@ -102,12 +106,12 @@ When `hero_db` does not answer, the calls go on and what was used is not written
 | `make check` | the unit tests and lint |
 | `make test-screens` | every page opened, and each way of the playground used |
 | `make test-integration` | the installed service: stop, restart, kill -9, 32 callers at once with all models, and whether memory goes on growing |
-| `make test-compat` | 1,137 calls of all methods to the Rust one and ours, each in a container. It needs the Rust program, `lab_rust build . --release --package hero_provider_embedder_server` in `../hero_provider_embedder`, and `target/ort/libonnxruntime.so` 1.25.0 |
+| `make test-compat` | 1,267 calls of all methods to the Rust one and ours, each in a container. It needs the Rust program, `lab_rust build . --release --package hero_provider_embedder_server` in `../hero_provider_embedder`, and `target/ort/libonnxruntime.so` 1.25.0 |
 | `make performance` | both in turn, in containers |
 
 ## What differs from Rust
 
-In the comparison of 31 December 2026: 1,137 calls, 57 with another answer, each for a reason below.
+In the comparison of 31 December 2026: 1,267 calls, 57 with another answer, each for a reason below.
 
 | Vectors, one text in one place each | Compared | Lowest cosine with Rust | Middle |
 |---|--:|--:|--:|
