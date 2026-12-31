@@ -1,0 +1,112 @@
+# CLI, Endpoints & Service Operations
+
+Blood Embedder ships as a single binary (`hembed`) that serves both as the managed background daemon and as a fast command-line client.
+
+## Command-Line Reference
+
+### Standard Lifecycle Commands
+
+| Command | Action |
+|---|---|
+| `hembed --server` | Run the daemon in the foreground (used by `hero_proc`) |
+| `hembed --start` | Start the service through `hero_proc` |
+| `hembed --stop` | Stop the running service cleanly |
+| `hembed --restart` | Restart the service |
+| `hembed --status` | Check health (exit code `0` = running, `3` = stopped) |
+| `hembed --logs -n 100` | Print the last `100` log lines |
+| `hembed --info` | Display embedded service metadata and build commit |
+
+### Text-Understanding CLI Subcommands
+
+Each subcommand connects to the local running `blood_embedder` daemon over its binary socket:
+
+```bash
+hembed embed TEXT [TEXT ...]          # One JSON vector line per input text
+hembed similarity TEXT_A TEXT_B       # Cosine similarity score in [-1, 1]
+hembed rank QUESTION DOC [DOC ...]    # Tab-separated "score\tdoc", best first
+hembed entities TEXT                  # Tab-separated "label\ttext\tconfidence"
+hembed language TEXT                  # Tab-separated "iso_code\tconfidence"
+```
+
+## Sockets and Network Endpoints
+
+Blood Embedder listens on two Unix domain sockets under `~/hero/var/sockets/local/blood_embedder/`:
+
+<!-- mdbooklet:avoid-break-start -->
+| Interface | Address | Protocol & Consumers |
+|---|---|---|
+| Binary RPC | `~/hero/var/sockets/local/blood_embedder/rpc_bin.sock` | Native Hero binary RPC for Blood/Rust services and `hembed` CLI |
+| Hero Router JSON-RPC | `http://127.0.0.1:9988/local/blood_embedder/api/<domain>/rpc` | JSON-RPC 2.0 over `hero_router` for all 7 domains |
+| OpenAI REST | `~/hero/var/sockets/local/blood_embedder/rest.sock` | `POST /v1/embeddings`, `POST /v1/rerank`, `GET /v1/models`, `GET /health.json`, `GET /heroservice.json` |
+<!-- mdbooklet:avoid-break-end -->
+
+To wire `hero_router`'s AI provider layer (`ai_embed` and `ai_rerank`) to Blood Embedder, configure an AI connection with endpoint **`service:blood_embedder/rest`** and protocol **`openai`**.
+
+### Example: Calling JSON-RPC via `hero_router`
+
+```bash
+curl -s http://127.0.0.1:9988/local/blood_embedder/api/similarity/rpc \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "similarity",
+    "params": {
+      "request": { "a": "a small boat", "b": "een kleine boot", "quality": 6 }
+    }
+  }'
+```
+
+### Example: Calling OpenAI REST over `rest.sock`
+
+```bash
+curl -s --unix-socket ~/hero/var/sockets/local/blood_embedder/rest.sock \
+  http://localhost/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "bekko-a8m", "input": ["Hello world"]}'
+```
+
+## Model Storage & Integrity Verification
+
+All model checkpoints live in `~/hero/var/blood_embedder/models` (or `$PATH_VAR/blood_embedder/models` when `PATH_VAR` is set).
+
+- **Pinned downloads:** Every `.onnx`, `tokenizer.json`, and `config.json` file is downloaded from a commit-pinned URL and verified against its SHA-256 digest before activation.
+- **Fast startup checks:** Verified digests are cached beside each file (`<file>.sha256`) keyed by file size and modification timestamp so restarts do not re-hash gigabytes of weights.
+- **Retry on transient failure:** If a download fails due to offline networking, the background fetcher retries every 10 minutes while already-downloaded models continue serving immediately.
+
+<!-- mdbooklet:page-break -->
+
+## Settings, Usage Accounting & Rate Limits
+
+Configuration is read from `hero_router`'s encrypted secrets store (shared with `hero_provider_embedder`). On startup, `hembed` creates any missing secret rows with empty defaults so administrators can discover and edit them via `lab secrets`.
+
+<!-- mdbooklet:avoid-break-start -->
+| Secret Key | Default | Refresh | Purpose |
+|---|---|---|---|
+| `HERO_PROVIDER_EMBEDDER_DB_INDEX` | `13` | Startup | `hero_db` database index for usage counters |
+| `HERO_LIMIT_EMBEDDER_TEXTS` | `5000,50000` | 2 s | Daily text quota for external callers (`per_caller,global`) |
+| `HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED` | `100000,1000000` | 2 s | Daily text quota for known/authenticated Hero callers |
+| `HERO_LIMIT_EMBEDDER_RPM` | `60` | 2 s | Requests per minute for external callers |
+| `HERO_LIMIT_EMBEDDER_RPM__GROUP_NAMED` | `600` | 2 s | Requests per minute for known Hero callers |
+| `HERO_LIMIT_EMBEDDER_MAX_BYTES_PER_CALL` | `262144` (256 KB) | 2 s | Max payload size per call for external callers |
+| `HERO_LIMIT_EMBEDDER_MAX_BYTES_PER_CALL__GROUP_NAMED` | `4194304` (4 MB) | 2 s | Max payload size per call for known Hero callers |
+<!-- mdbooklet:avoid-break-end -->
+
+### Access Control & Concurrency Rules
+
+- **Local Hero programs and admins** have no rate limits.
+- **Relayed calls** carrying `x-hero-*` or `x-proxy-*` headers are never granted admin privileges, always enforce caller limits, and receive `401` if only `x-hero-source` is supplied.
+- **REST concurrency cap:** Up to **8** REST requests execute simultaneously and up to **256** wait in queue; requests beyond that receive HTTP **`503`**.
+- **Resilience when `hero_db` is offline:** Inference calls continue normally; usage records are simply skipped until `hero_db` returns.
+
+## Troubleshooting
+
+<!-- mdbooklet:avoid-break-start -->
+| Symptom | Likely Cause | Fix |
+|---|---|---|
+| `Embedder not available ... not on disk yet` (`-32001` / HTTP `503`) | Requested model is still downloading in the background | Check progress on the **Status** / **Models** screen or via `admin.status`, or switch to default `quality = 6` |
+| `quality N is not a quality level` (`-32602`) | Passed a quality outside `1`–`6` | Use `1`..`6`, or omit `quality` to default to `6` |
+| HTTP `415` on `rest.sock` | Missing `Content-Type: application/json` header | Add `-H 'Content-Type: application/json'` |
+| HTTP `503` under heavy load | More than 256 queued REST requests or invalid `HERO_LIMIT_*` secret | Inspect `limits_errors` in `admin.status` and retry with backoff |
+| `hembed --status` returns `3` | Daemon is not running | Run `hembed --start` or `make run`, then inspect `hembed --logs -n 100` |
+<!-- mdbooklet:avoid-break-end -->

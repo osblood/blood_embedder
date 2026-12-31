@@ -29,3 +29,23 @@ dependencies = []
 name = "hembed"
 server_args = ["--server"]
 description = "The server (--server) and the command line."
+
+[[content]]
+name         = "blood_embedder_docs"
+path         = "docs"
+display      = "Blood Embedder Docs"
+description  = "Book collection for blood_embedder."
+version      = "0.1.0"
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_embedder_manual"
+path         = "docs/blood_embedder_manual"
+display      = "Blood Embedder Manual"
+description  = "End-user manual for blood_embedder (hembed)."
+version      = "0.1.0"
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

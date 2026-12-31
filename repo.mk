@@ -5,7 +5,7 @@ CONTRACT = hero_provider_embedder
 COMPAT_CMD = python3 compatibility_test/compare.py
 
 ##@ blood_embedder
-.PHONY: contract clients kernels performance screens test-screens
+.PHONY: contract clients kernels performance screens test-screens docs-check docs-build
 contract: ## Copy the contract again from ../hero_provider_embedder, not the screens: those are ours. Commit it by itself
 	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_provider_embedder/services/hero_provider_embedder/ services/hero_provider_embedder/
 	@git status --short services
@@ -26,3 +26,11 @@ test-screens: ## Open every page of the screens, and use them, on the service th
 clients: ## The calls that we make to hero_router and hero_db, from their schemas (only when these changed)
 	@python3 ../blood_lib/scripts/calls.py server/clients/secrets.blood embedder.router_secrets hero_router/services/hero_router/oschemas hero_router secrets:secret_get_by_key,secret_query,secret_exists,secret_set
 	@python3 ../blood_lib/scripts/calls.py server/clients/kvs.blood embedder.hero_db hero_db/services/hero_db/oschemas hero_db kvs:database_create,stream_add,stream_trim,redis_hincrby,redis_expire,redis_hgetall
+
+HDOCS ?= $(HOME)/hero/bin/hdocs
+
+docs-check: ## Verify manual chapter order and links
+	@$(HDOCS) check docs/blood_embedder_manual
+
+docs-build: ## Build the Blood Embedder Manual (PDF + ebook) with strict checks
+	@$(HDOCS) build docs/blood_embedder_manual --strict

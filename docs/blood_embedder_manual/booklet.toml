@@ -1,0 +1,6 @@
+title    = "Blood Embedder Manual"
+subtitle = "Local text embeddings, reranking, classification, clustering, keywords, and entity extraction"
+author   = "Hero Engineering"
+date     = "2026"
+template = "clean-eu"
+formats  = ["pdf", "ebook"]
