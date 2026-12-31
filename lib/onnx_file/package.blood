@@ -1,0 +1,5 @@
+/// Reads an ONNX model file: its tensors, and in which order the graph uses them. It does not run the graph.
+Package {
+    name: "onnx_file"
+    deps: [Dep { name: "proto", source: .Blood }]
+}

@@ -1,0 +1,52 @@
+namespace meaning
+
+priv fn points() -> Vec<Vec<f32>> { [[1.0, 0.0], [0.99, 0.1], [0.0, 1.0], [0.1, 0.99], [-1.0, 0.0]] }
+
+test "cosine, softmax and the centre" {
+    assert meaning.cosine([1.0, 0.0], [2.0, 0.0]) == 1.0
+    assert meaning.cosine([1.0], [1.0, 2.0]) == 0.0
+    assert meaning.cosine([0.0, 0.0], [1.0, 2.0]) == 0.0
+    let long: Vec<f32> = [i.to_f32() for i in 0..19]
+    assert std.f32.abs(meaning.cosine(long, long) - 1.0) < 0.000001
+    assert meaning.softmax([1.0, 1.0]) == [0.5, 0.5]
+    assert meaning.centre([[1.0, 2.0], [3.0, 4.0]], [0, 1]) == [2.0, 3.0]
+}
+
+test "the three ways to group" {
+    assert meaning.around_centres(points(), 3, 50) == [0, 0, 2, 2, 1]
+    let j = meaning.by_joining(points(), 0.5)
+    assert j == [0, 0, 2, 2, 4]
+    let d = meaning.by_density(points(), 0.3, 2)
+    assert d[0] == .Some(0) && d[1] == .Some(0) && d[2] == .Some(1) && d[3] == .Some(1) && d[4] is .None
+    assert meaning.members(d) == [[0, 1], [2, 3]]
+}
+
+test "packed vectors" {
+    let v: Vec<f32> = [1.0, -1.0, 0.5, -0.5, 0.0, 0.1, -0.1, 0.9]
+    let out: Vec<u8> = []
+    meaning.pack(v, 8, 8, mut out)
+    assert out == [127, 129, 64, 192, 0, 13, 243, 114]
+    out = []
+    meaning.pack(v, 8, 1, mut out)
+    assert out == [0b10110101]
+    out = []
+    meaning.pack(v, 8, 2, mut out)
+    assert out.len() == 2 && out[0] == 0b01100011
+    out = []
+    meaning.pack(v, 8, 4, mut out)
+    assert out.len() == 4 && out[0] & 15 == 4 && out[0] >> 4 == 12
+    let (w, scale) = meaning.whole([0.5, -0.25])
+    assert w == [127.0, -64.0] && scale == 0.5
+}
+
+test "phrases leave out common words and numbers" {
+    assert meaning.phrases("The cat, and the 42 dogs: THE cat!", 1) == ["cat", "dogs"]
+    assert meaning.phrases("the red cat", 2) == ["red", "cat", "the red", "red cat"]
+    assert meaning.phrase_length(0) == 2 && meaning.phrase_length(9) == 5
+}
+
+test "a second word like the first is not chosen" {
+    let all: Vec<Vec<f32>> = [[1.0, 0.0], [0.999, 0.01], [0.0, 1.0]]
+    assert meaning.choose(all, [0.9, 0.89, 0.5], 2, 0.5) == [0, 2]
+    assert meaning.choose(all, [0.9, 0.89, 0.5], 2, 0.0) == [0, 1]
+}

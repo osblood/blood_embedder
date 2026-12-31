@@ -1,0 +1,53 @@
+/// Who is let in, by what the session says of the caller. The rows of hero_router are given here.
+namespace embedder.usage
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+priv fn session(key: str, box: bool, admin: bool, anonymous: bool) -> rpcbin.SessionInfo {
+    rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box, admin, anonymous, router_key: if key == "" { .None } else { .Some(key.clone()) }, ends_at: rpcbin.Time { secs: 0 } }
+}
+
+/// The code of the refusal of one call, or 0.
+priv fn call(b: Book, who: rpcbin.SessionInfo, bytes: u64, texts: u64) -> i64 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    provide { rpcbin.Caller.Is(who) } { provide { Usage.Live(b) } {
+        try { Usage.done(Usage.enter("embed.embed", bytes, texts, 1000)?); 0i64 } catch { rpcbin.Fault { code, .. } => code }
+    } }
+}
+
+test "strangers have limits, this Hero and its admins have none" {
+    provide { std.sys.Host } {
+        let b = Book.new("test_embedder", rpcbin.router())
+        defer Book.close(move b)
+        let rows: Vec<(str, str)> = [("HERO_LIMIT_EMBEDDER_TEXTS", "10,25"), ("HERO_LIMIT_EMBEDDER_MAX_BYTES_PER_CALL", "100"), ("HERO_LIMIT_EMBEDDER_RPM", "4")]
+        let now = std.sys.Clock.now()
+        b.known.with { mut k => k.rows = limits.read("EMBEDDER", units(), rows); k.read_at = now; k.tried_at = now }
+        let (box, admin, stranger, other) = (session("", true, false, false), session(A, false, true, false), session(A, false, false, true), session(B, false, false, true))
+        for _ in 0..20 { assert call(b, box, 1_000_000, 5000) == 0 && call(b, admin, 1_000_000, 5000) == 0 }
+        assert call(b, stranger, 100, 6) == 0
+        assert call(b, stranger, 101, 1) == 429
+        assert call(b, stranger, 1, 5) == 429
+        assert call(b, stranger, 1, 4) == 0
+        assert call(b, stranger, 1, 1) == 429
+        // The other one has a day of its own, until all together have used theirs.
+        assert call(b, other, 1, 10) == 0
+        // One that this Hero knows has the wider limits of every known caller.
+        assert call(b, session(B, false, false, false), 100_000, 1000) == 0
+        assert call(b, session(B, false, false, false), 1, 1001) == 413
+        // Nobody says who this is.
+        assert call(b, session("", false, false, true), 1, 1) == 401
+        let kept = b.waiting.with { mut w => w.len() }
+        assert kept == 44
+    }
+}
+
+test "when the limits were not read for a minute, only this Hero and its admins come in" {
+    provide { std.sys.Host } {
+        let b = Book.new("test_embedder", rpcbin.router())
+        defer Book.close(move b)
+        let now = std.sys.Clock.now()
+        b.known.with { mut k => k.read_at = 0; k.tried_at = now }
+        assert call(b, session(A, false, false, true), 1, 1) == 503
+        assert call(b, session("", true, false, false), 1, 1) == 0
+    }
+}

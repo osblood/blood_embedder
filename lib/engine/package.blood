@@ -1,0 +1,10 @@
+/// The models: which there are, where their files come from, when they are in memory, and what they answer.
+Package {
+    name: "engine"
+    deps: [
+        Dep { name: "tensor", source: .Path { path: "../tensor" }, allow_ffi: true },
+        Dep { name: "onnx_file", source: .Path { path: "../onnx_file" } },
+        Dep { name: "encoder", source: .Path { path: "../encoder" }, allow_ffi: true, caps: [.Fs] },
+        Dep { name: "tokens", source: .Path { path: "../tokens" } },
+    ]
+}

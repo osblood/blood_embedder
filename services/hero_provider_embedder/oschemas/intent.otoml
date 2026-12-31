@@ -1,0 +1,30 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "hero_provider_embedder"
+summary = "Stateless OpenAI-compatible embeddings (BGE) + reranking daemon"
+source_hash = "sha256:d5b984281cab3a14ae972f04785c1e669ce6d39a2d7ccf1ccd13253883a7b390"
+description = "Stateless OpenAI-compatible embeddings (BGE) + reranking daemon. Exposes JSON-RPC 2.0 on rpc.sock and OpenAI-compatible REST on rest.sock."
+
+purposes = [
+  "restart the hero_provider_embedder service",
+  "list available embedding models",
+  "find near-duplicate documents in my corpus using clustering",
+  "classify this text into categories",
+  "show the supported embedding quality levels",
+  "how do I rerank documents against a query?",
+  "can this service detect language?",
+  "check if the embedding service is healthy",
+  "the reranker service is failing to load models",
+  "entity extraction is missing entities",
+  "I want to cluster my documents by similarity",
+  "I need to extract keywords from a corpus",
+  "list the languages supported by the language detector",
+  "create embeddings for my entire corpus",
+  "check the memory usage of the embedder",
+  "monitor the status of loaded models",
+  "embed this sentence into a vector",
+  "detect the intent of this user query",
+  "activate language detection for my chat messages",
+  "set up a batch job to compute similarity matrix",
+]

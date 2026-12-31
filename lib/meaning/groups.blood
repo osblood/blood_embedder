@@ -1,0 +1,120 @@
+/// Putting vectors that are near each other in groups. Each way gives a group number for every vector.
+namespace meaning
+
+/// `k` groups around centres. It begins with the first vector, and then takes the one that is farthest from all it has, so
+/// that the same question has the same answer.
+pub fn around_centres(all: Vec<Vec<f32>>, k: u64, rounds: u64) -> Vec<u64> {
+    let n = all.len()
+    let of: Vec<u64> = Vec.filled(n, 0)
+    if k <= 1 || n <= 1 { return of }
+    let centres: Vec<Vec<f32>> = [all[0].clone()]
+    let near: Vec<f32> = [distance(v, all[0]) for v in all]
+    while centres.len() < std.num.min(k, n) {
+        let best: u64 = 0
+        for i in 1..n { if near[i] > near[best] { best = i } }
+        centres.push(all[best].clone())
+        for i in 0..n { near[i] = std.num.min(near[i], distance(all[i], all[best])) }
+    }
+    for _ in 0..rounds {
+        let changed = false
+        for i in 0..n {
+            let (best, least) = (0u64, std.f32.INFINITY)
+            for c in 0..centres.len() {
+                let d = distance(all[i], centres[c])
+                if d < least { least = d; best = c }
+            }
+            if of[i] != best { of[i] = best; changed = true }
+        }
+        for c in 0..centres.len() {
+            let mine = [i for i in 0..n if of[i] == c]
+            if !mine.is_empty() { centres[c] = centre(all, mine) }
+        }
+        if !changed { break }
+    }
+    of
+}
+
+/// Joins the two groups whose centres are nearest, again and again, until the nearest are farther than `most` apart.
+pub fn by_joining(all: Vec<Vec<f32>>, most: f32) -> Vec<u64> {
+    let n = all.len()
+    let of = [i for i in 0..n]
+    let centres = all.clone()
+    let sizes: Vec<u64> = Vec.filled(n, 1)
+    let live = [true for _ in 0..n]
+    // For each group the nearest one after it, so that joining two asks for few new distances.
+    let (next, near): (Vec<u64>, Vec<f32>) = (Vec.filled(n, n), Vec.filled(n, std.f32.INFINITY))
+    for a in 0..n { look(centres, live, a, mut next, mut near) }
+    while true {
+        let a = n
+        for i in 0..n { if live[i] && next[i] < n && (a == n || near[i] < near[a]) { a = i } }
+        if a == n || near[a] > most { return of }
+        let b = next[a]
+        let (x, y) = (sizes[a].to_f32(), sizes[b].to_f32())
+        for i in 0..centres[a].len() { centres[a][i] = (centres[a][i] * x + centres[b][i] * y) / (x + y) }
+        sizes[a] += sizes[b]
+        live[b] = false
+        for i in 0..n { if of[i] == b { of[i] = a } }
+        look(centres, live, a, mut next, mut near)
+        for i in 0..b {
+            if !live[i] || i == a { continue }
+            if next[i] == a || next[i] == b { look(centres, live, i, mut next, mut near) } else if i < a {
+                let d = distance(centres[i], centres[a])
+                if d < near[i] || (d == near[i] && a < next[i]) { near[i] = d; next[i] = a }
+            }
+        }
+    }
+    of
+}
+
+priv fn look(centres: Vec<Vec<f32>>, live: Vec<bool>, a: u64, mut next: Vec<u64>, mut near: Vec<f32>) {
+    next[a] = live.len()
+    near[a] = std.f32.INFINITY
+    for b in a + 1..live.len() {
+        if !live[b] { continue }
+        let d = distance(centres[a], centres[b])
+        if d < near[a] { near[a] = d; next[a] = b }
+    }
+}
+
+/// Groups of vectors that have at least `least` (with itself) others within `far`, and those next to them. None: it stands
+/// alone.
+pub fn by_density(all: Vec<Vec<f32>>, far: f32, least: u64) -> Vec<Option<u64>> {
+    let n = all.len()
+    let of: Vec<Option<u64>> = [.None for _ in 0..n]
+    let seen = [false for _ in 0..n]
+    let count: u64 = 0
+    for i in 0..n {
+        if seen[i] { continue }
+        seen[i] = true
+        let todo = [j for j in 0..n if j != i && distance(all[i], all[j]) <= far]
+        if todo.len() + 1 < least { continue }
+        of[i] = .Some(count)
+        let at: u64 = 0
+        while at < todo.len() {
+            let q = todo[at]
+            at += 1
+            if of[q] is .None { of[q] = .Some(count) }
+            if seen[q] { continue }
+            seen[q] = true
+            let more = [j for j in 0..n if j != q && distance(all[q], all[j]) <= far]
+            if more.len() + 1 >= least { for j in more { todo.push(j) } }
+        }
+        count += 1
+    }
+    of
+}
+
+/// The members of each group, the groups in the order of their numbers.
+pub fn members(of: Vec<Option<u64>>) -> Vec<Vec<u64>> {
+    let most: u64 = 0
+    for g in of { if g is .Some(x) { most = std.num.max(most, x + 1) } }
+    let out: Vec<Vec<u64>> = [[] for _ in 0..most]
+    for i in 0..of.len() { if of[i] is .Some(g) { out[g].push(i) } }
+    [m.clone() for m in out if !m.is_empty()]
+}
+
+/// The members, the one nearest to their centre first.
+pub fn from_centre(all: Vec<Vec<f32>>, group: Vec<u64>) -> Vec<u64> {
+    let c = centre(all, group)
+    [group[i] for i in ranked([-distance(all[m], c) for m in group])]
+}

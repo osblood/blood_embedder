@@ -1,0 +1,74 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "similarity"
+summary = "Embedding-based similarity: pairwise, query-vs-batch, full matrix, and semantic-cache match."
+source_hash = "sha256:3a20b29ae6c56c00e746d7bd934b3d6c86a314ab46e3d618de07179d08d1e793"
+
+purposes = [
+  "Test the closest match search with my own query and candidate list",
+  "Compare the similarity of these two paragraphs",
+  "Check if this query is already cached with high similarity",
+  "Calculate a full similarity matrix for my dataset",
+  "Compare the product descriptions for item A and item B",
+  "Can you find the nearest neighbor to this phrase?",
+  "Is there a cached result with match score above 0.95 for this query?",
+  "My cache lookup returns no match even though I have similar entries",
+  "The similarity score between these two seems too low",
+  "I'm getting many false positives in nearest neighbor search",
+  "I need to compare all documents in my list for similarity",
+  "We want to deduplicate our text collection based on similarity",
+  "Find the pair with the highest match score in my document set",
+  "Give me the match score for these two phrases",
+  "Nearest neighbor for this query",
+  "Cache hit check for this text",
+  "Compute similarity between 'hello world' and 'hi there'",
+  "Get nearest matches for my search term among 1000 candidates",
+  "Batch similarity matrix for all product descriptions",
+  "Run semantic cache check for query before embedding",
+]
+
+[[method]]
+name    = "similarity"
+summary = ""
+purposes = [
+  "Tell me how close these two paragraphs are",
+  "What is the match score between text A and text B?",
+  "These two texts should be more alike",
+  "Judge the resemblance between these two documents",
+  "Rate how much text A and text B match",
+]
+
+[[method]]
+name    = "nearest"
+summary = ""
+purposes = [
+  "Retrieve the closest matches to this query",
+  "Which candidate is most similar to this query?",
+  "This query returns no good matches",
+  "Find the top matches for this query from my list",
+  "Retrieve the top candidates for 'AI' from the list",
+]
+
+[[method]]
+name    = "similarity_matrix"
+summary = ""
+purposes = [
+  "Generate a similarity matrix for these texts",
+  "Build a pairwise score matrix for my dataset",
+  "The pairwise score matrix for my texts is not symmetric",
+  "We require pairwise similarities for all texts",
+  "Get the pairwise score for every pair in my set of three texts",
+]
+
+[[method]]
+name    = "cache_match"
+summary = ""
+purposes = [
+  "Test if this query has a cache hit",
+  "Does this query match any cached entry?",
+  "Why is there no cache hit for this query?",
+  "Determine if this query has a cached similar result",
+  "Check if there is a cached text similar to 'AI' with match score above 0.95",
+]

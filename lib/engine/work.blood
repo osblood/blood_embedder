@@ -1,0 +1,267 @@
+/// What the models do with texts.
+namespace engine
+
+/// The most texts in one call, and the most characters in one text.
+pub const MOST_TEXTS: u64 = 256
+pub const MOST_LETTERS: u64 = 500_000
+
+pub struct Vectors { pub rows: Vec<Vec<f32>>, pub cut: u64 }
+
+/// A piece of the text with a label. `from` and `to` are its bytes.
+pub struct Span { pub label: str, pub sure: f32, pub from: u64, pub to: u64 }
+
+pub fn check(texts: Vec<str>) fails { Trouble } {
+    if texts.len() > MOST_TEXTS { fail Trouble.Invalid { text: "${texts.len()} texts in one call exceeds the limit of $MOST_TEXTS; split the call" } }
+    for t in texts { check_text(t)? }
+}
+
+pub fn check_text(t: str) fails { Trouble } {
+    if t.len() <= MOST_LETTERS { return () }
+    let n = std.text.char_count(t)
+    if n > MOST_LETTERS { fail Trouble.Invalid { text: "a text of $n characters exceeds the limit of $MOST_LETTERS; shorten or split it" } }
+}
+
+/// The tokens of a text with the ones that go around it.
+priv fn framed(words: tokens.Tokens, text: str) -> Vec<u32> {
+    let ids: Vec<u32> = [words.first()]
+    for i in words.encode(text).ids { ids.push(i) }
+    ids.push(words.last())
+    ids
+}
+
+/// The numbers of the texts, the longest first.
+priv fn by_length(ids: Vec<Vec<u32>>) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..ids.len()]
+    order.sort_by({ a, b => ids[b].len().cmp(ids[a].len()) })
+    order
+}
+
+/// Runs all texts. When there are as many as threads each thread does whole texts, and else all threads do one text together.
+priv fn run_all(l: Loaded, r: Reader, ids: Vec<Vec<u32>>, pool: Pool) -> Vec<Vec<f32>> needs { std.tasks.Tasks, tensor.Quick } {
+    let order = by_length(ids)
+    let done: Vec<Vec<f32>> = [[] for _ in 0..ids.len()]
+    if ids.len() >= std.tasks.Tasks.width() && std.tasks.Tasks.width() > 1 {
+        std.tasks.par_for_chunks_mut(mut done, 1) { i, mut one => one[0] = one_vector(l, r, ids[order[i]], pool, false) }
+    } else {
+        for i in 0..order.len() { done[i] = one_vector(l, r, ids[order[i]], pool, true) }
+    }
+    let out: Vec<Vec<f32>> = [[] for _ in 0..ids.len()]
+    for i in 0..order.len() { std.mem.swap(mut out[order[i]], mut done[i]) }
+    out
+}
+
+fn one_vector(l: Loaded, r: Reader, ids: Vec<u32>, pool: Pool, spread: bool) -> Vec<f32> needs { std.tasks.Tasks, tensor.Quick } {
+    let wide = l.net.plan.wide
+    let rows = l.net.run(r.file.view_of(), ids, spread)
+    let v = if pool is .MeanUnit { encoder.mean(rows, wide) } else { rows[0..wide].to_vec() }
+    if !(pool is .First) { encoder.to_unit(mut v) }
+    v
+}
+
+priv fn vectors(l: Loaded, r: Reader, texts: Vec<str>, longest: u64, pool: Pool) -> Vectors needs { std.tasks.Tasks, tensor.Quick } {
+    let ids: Vec<Vec<u32>> = [[] for _ in 0..texts.len()]
+    if texts.len() < 4 { for i in 0..texts.len() { ids[i] = framed(r.words, texts[i]) } } else {
+        std.tasks.par_for_chunks_mut(mut ids, 1) { i, mut one => one[0] = framed(r.words, texts[i]) }
+    }
+    let cut: u64 = 0
+    for i in 0..ids.len() {
+        if ids[i].len() > longest {
+            cut += 1
+            ids[i].truncate(longest)
+        }
+    }
+    Vectors { rows: run_all(l, r, ids, pool), cut }
+}
+
+/// The vectors of the texts by the embedder of quality level `level`, 1 to 6.
+pub fn Models.embed(a: Models, level: u64, texts: Vec<str>) -> Vectors
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, tensor.Quick } fails { Trouble } requires level >= 1 && level <= EMBEDDERS
+{
+    if texts.is_empty() {
+        Lent.back(a.lend(level - 1)?)
+        return Vectors { rows: [], cut: 0 }
+    }
+    let m = a.all[level - 1]
+    let lent = a.lend(level - 1)?
+    defer Lent.back(move lent)
+    check(texts)?
+    lent.share.with({ l => vectors(l, lent.reader, texts, m.longest, m.pool) })
+}
+
+/// The same by the model for long texts. With `mean` a text that is too long is cut in windows of about `most` tokens, and
+/// its vector is the mean of theirs.
+pub fn Models.embed_long(a: Models, texts: Vec<str>, most: u64, mean: bool) -> Vec<Vec<f32>>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, tensor.Quick } fails { Trouble }
+{
+    let m = a.all[LONG]
+    let longest = std.num.clamp(most, 1, m.longest)
+    let lent = a.lend(LONG)?
+    defer Lent.back(move lent)
+    if !mean {
+        check(texts)?
+        return lent.share.with({ l => vectors(l, lent.reader, texts, longest, m.pool) }).rows
+    }
+    let out: Vec<Vec<f32>> = []
+    for t in texts {
+        let parts = windows(t, longest * 4)
+        check(parts)?
+        let rows = lent.share.with({ l => vectors(l, lent.reader, parts, longest, m.pool) }).rows
+        if rows.len() == 1 { out.push(rows[0].clone()) } else {
+            let sum: Vec<f32> = Vec.filled(m.plan.wide, 0.0)
+            for v in rows { tensor.add(mut sum, v) }
+            for i in 0..sum.len() { sum[i] = sum[i] / rows.len().to_f32() }
+            out.push(sum)
+        }
+    }
+    out
+}
+
+/// The text in pieces of `size` characters.
+priv fn windows(t: str, size: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let begin: u64 = 0
+    let at: u64 = 0
+    let n: u64 = 0
+    let b: [u8] = t
+    while at < t.len() {
+        at += std.text.scalar_len(b[at])
+        n += 1
+        if n == size {
+            out.push(t[begin..at].clone())
+            begin = at
+            n = 0
+        }
+    }
+    if begin < at || out.is_empty() { out.push(t[begin..at].clone()) }
+    out
+}
+
+/// How many tokens stay of a question and of a passage, when both together may be `most`. The passage is cut; only when
+/// that is not enough both are.
+pub fn pair_lengths(a: u64, b: u64, most: u64) -> (u64, u64) {
+    if a + b <= most { return (a, b) }
+    let gone = a + b - most
+    if b > gone { return (a, b - gone) }
+    let swap = a > b
+    let (short, long) = if swap { (b, a) } else { (a, b) }
+    long = if short > most { short } else { std.num.max(short, most - short) }
+    if short + long > most {
+        short = most / 2
+        long = short + most % 2
+    }
+    if swap { (long, short) } else { (short, long) }
+}
+
+/// How well each passage answers the question: higher is better.
+pub fn Models.rerank(a: Models, question: str, passages: Vec<str>) -> Vec<f32>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, tensor.Quick } fails { Trouble }
+{
+    let lent = a.lend(RERANKER)?
+    defer Lent.back(move lent)
+    if passages.is_empty() { return [] }
+    if passages.len() > MOST_TEXTS { check(passages)? }
+    check_text(question)?
+    check(passages)?
+    let longest = a.all[RERANKER].longest
+    lent.share.with({ l => scores(l, lent.reader, question, passages, longest) })
+}
+
+priv fn scores(l: Loaded, r: Reader, question: str, passages: Vec<str>, longest: u64) -> Vec<f32> needs { std.tasks.Tasks, tensor.Quick } {
+    let q = r.words.encode(question).ids
+    let (first, last) = (r.words.first(), r.words.last())
+    let ids: Vec<Vec<u32>> = [[] for _ in 0..passages.len()]
+    std.tasks.par_for_chunks_mut(mut ids, 1) { i, mut one =>
+        let p = r.words.encode(passages[i]).ids
+        let (x, y) = pair_lengths(q.len(), p.len(), longest - 4)
+        let all: Vec<u32> = Vec.with_capacity(x + y + 4)
+        all.push(first)
+        for k in 0..x { all.push(q[k]) }
+        all.push(last)
+        all.push(last)
+        for k in 0..y { all.push(p[k]) }
+        all.push(last)
+        one[0] = move all
+    }
+    let rows = run_all(l, r, ids, .First)
+    let out: Vec<f32> = []
+    for v in rows {
+        let x = l.net.head(0, v)
+        tensor.tanh(mut x)
+        out.push(l.net.head(1, x)[0])
+    }
+    out
+}
+
+/// What the model `which` (NAMES or PRIVATE) finds in the text.
+pub fn Models.find(a: Models, which: u64, text: str) -> Vec<Span>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, tensor.Quick } fails { Trouble }
+{
+    let lent = a.lend(which)?
+    defer Lent.back(move lent)
+    if text.trim().is_empty() { return [] }
+    check_text(text)?
+    let longest = a.all[which].longest
+    lent.share.with({ l => spans(l, lent.reader, text, longest) })
+}
+
+/// What a token is said to be.
+priv struct Guess { label: u64, sure: f32, from: u64, to: u64 }
+
+priv fn spans(l: Loaded, r: Reader, text: str, longest: u64) -> Vec<Span> needs { std.tasks.Tasks, tensor.Quick } {
+    let found = r.words.encode(text)
+    let guesses: Vec<Guess> = []
+    let step = longest - 2
+    let begin: u64 = 0
+    while begin == 0 || begin < found.ids.len() {
+        let end = std.num.min(found.ids.len(), begin + step)
+        let ids: Vec<u32> = [r.words.first()]
+        for i in begin..end { ids.push(found.ids[i]) }
+        ids.push(r.words.last())
+        let rows = l.net.head(0, l.net.run(r.file.view_of(), ids, true))
+        let n = rows.len() / ids.len()
+        for i in begin..end { guesses.push(guess(rows[(i - begin + 1) * n..(i - begin + 2) * n], found.from[i].to_u64(), found.to[i].to_u64())) }
+        begin += step
+    }
+    joined(guesses, l.labels, text)
+}
+
+priv fn guess(row: [f32], from: u64, to: u64) -> Guess {
+    let best: u64 = 0
+    for i in 1..row.len() { if row[i] > row[best] { best = i } }
+    let sum: f32 = 0.0
+    for x in row { sum += std.f32.exp(x - row[best]) }
+    Guess { label: best, sure: 1.0 / sum, from, to }
+}
+
+/// Tokens that belong together become one piece: `B-X` begins one, and `I-X` goes on with it. An `I-X` alone begins one too.
+priv fn joined(all: Vec<Guess>, labels: Vec<str>, text: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let counts: Vec<u64> = []
+    let going = false
+    for g in all {
+        let raw = if g.label < labels.len() { labels[g.label].clone() } else { "O" }
+        if g.from == g.to || raw == "O" {
+            going = false
+            continue
+        }
+        let tag = if raw.starts_with("B-") || raw.starts_with("I-") { raw[2..raw.len()].clone() } else { raw.clone() }
+        let last = out.len()
+        if going && raw.starts_with("I-") && out[last - 1].label == tag {
+            out[last - 1].to = g.to
+            out[last - 1].sure += g.sure
+            counts[last - 1] += 1
+        } else {
+            out.push(Span { label: tag, sure: g.sure, from: g.from, to: g.to })
+            counts.push(1)
+        }
+        going = true
+    }
+    for i in 0..out.len() {
+        out[i].sure = out[i].sure / counts[i].to_f32()
+        // Some vocabularies count the space before a word with it.
+        let piece = text[out[i].from..out[i].to]
+        out[i].from += piece.len() - piece.trim_start().len()
+        out[i].to = out[i].from + piece.trim().len()
+    }
+    out
+}

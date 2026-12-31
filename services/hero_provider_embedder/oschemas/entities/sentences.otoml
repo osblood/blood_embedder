@@ -1,0 +1,52 @@
+O:
+# What people say when they need this domain, in their own words. Only for finding
+# the domain; what it does is in intent.otoml. Written by AI from intent.otoml.
+format      = "hero.sentences/1"
+module      = "hero_provider_embedder"
+domain      = "entities"
+source_hash = "sha256:21a9a9e56e5f53a1f3f2b7446a2ba770ab7fdaf698a9165e11d7c3d4116bc20e"
+
+sentences = [
+  "Can you find all the names in this letter for me?",
+  "Pull out the people and places from this article",
+  "Which words here are personal information I shouldn't share?",
+  "Who is mentioned in these meeting notes?",
+  "Find every phone number and email in this file",
+  "Any names or addresses hiding in this text?",
+  "Mark the places and dates in this contract",
+  "Please highlight the company names in this report",
+  "Which of these customer details are personal?",
+  "Can you spot the people in this group chat export?",
+  "Strip out anything that identifies a patient in this note",
+  "Who did the invoice get sent to?",
+  "List all the organisations named in these emails",
+  "Is there any personal data in this spreadsheet column?",
+  "Scan this form for names, birthdates and ID numbers",
+  "Go through this transcript and tag who is speaking about what places",
+  "Which parts of this support ticket reveal the customer's identity?",
+  "Can you tell me which names appear in this court document?",
+  "Which words in this paragraph are personal, I need to censor them?",
+  "Who all is named in this lawsuit letter?",
+  "Help me find the people's names in these interview notes",
+  "Are there any ID numbers in this document that need hiding?",
+  "Can you pull out all the names and addresses from this letter?",
+  "Find every phone number in these notes",
+  "Which people and companies are mentioned in this email?",
+  "Mask any personal details before I share this file",
+  "Who is the client in this contract?",
+  "List the places and dates mentioned in this report",
+  "Strip out the social security numbers from this spreadsheet",
+  "What organisations show up in this article?",
+  "Can you spot any personal info in these customer complaints?",
+  "Please redact the bank details from this document",
+  "Find the email addresses in this text",
+  "Who did I call this afternoon according to my notes?",
+  "Pull the invoice numbers and amounts out of this pile of emails",
+  "Tag the people in this interview transcript",
+  "Anything sensitive in here I shouldn't send?",
+  "Which cities appear in these shipping records?",
+  "Give me all the surnames from this guest list",
+  "Is there a passport number somewhere in this scan?",
+  "Scan this for personal data before it goes to the auditors",
+  "Can you find who signed off on this?",
+]

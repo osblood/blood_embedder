@@ -1,0 +1,52 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "cluster"
+summary = "Embedding clustering (kmeans / agglomerative / dbscan) plus near-duplicate detection."
+source_hash = "sha256:553bc6254160b58fd5c19c136867c41f8c074e8a5ab0963f79b152e8b11c241a"
+
+purposes = [
+  "Partition the dataset into clusters",
+  "Deduplicate the customer feedback collection",
+  "Find clusters in my product descriptions",
+  "Cluster customer feedback from my database",
+  "Count the clusters in my text corpus",
+  "Remove duplicate orders from my sales spreadsheet",
+  "Discover clusters of related texts in my dataset",
+  "Find near-duplicate sentences in my training corpus",
+  "Set the number of clusters for my news articles",
+  "Cluster my document corpus to identify representative samples",
+  "Categorize my text files into clusters",
+  "My goal is to deduplicate and cluster my data",
+  "Discover clusters of related research papers in my collection",
+  "Check my document set for duplicate paragraphs before submission",
+  "Apply k-means clustering to my text corpus",
+  "Purge duplicate entries from my import batch",
+  "Group the 2024 log entries into clusters",
+  "Find and merge duplicate products in my catalog",
+  "Configure deduplication for my RSS feed data",
+  "Automatically cluster and deduplicate data before import",
+]
+
+[[method]]
+name    = "cluster"
+summary = ""
+purposes = [
+  "Group these documents by topic",
+  "Estimate how many categories my documents fall into",
+  "Check if my documents can be grouped into distinct topics",
+  "Divide my document collection into groups based on similarity",
+  "Divide my 2024 survey answers into topic groups",
+]
+
+[[method]]
+name    = "deduplicate"
+summary = ""
+purposes = [
+  "Find near-duplicates in this list",
+  "Are there any duplicate entries?",
+  "I have many similar entries that are likely duplicates",
+  "Detect near-duplicate documents in my corpus",
+  "Check for duplicates in the support tickets",
+]

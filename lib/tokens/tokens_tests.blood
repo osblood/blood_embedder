@@ -1,0 +1,73 @@
+/// Small vocabularies made here, so that the tests need no model. The real ones are compared with the Rust library in compatibility_test.
+namespace tokens
+
+priv fn added(id: u64, word: str) -> str {
+    "{\"id\":$id,\"content\":\"$word\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}"
+}
+
+priv const ENDS: str = "{\"type\":\"TemplateProcessing\",\"single\":[{\"SpecialToken\":{\"id\":\"[CLS]\",\"type_id\":0}},{\"Sequence\":{\"id\":\"A\",\"type_id\":0}},{\"SpecialToken\":{\"id\":\"[SEP]\",\"type_id\":0}}],\"pair\":[]}"
+
+priv fn opened(json: str) -> Tokens fails { Wrong } { open(std.ReadMap.from_vec(make(json)?))? }
+
+priv fn word_piece_file() -> str {
+    "{\"added_tokens\":[${added(1, "[CLS]")},${added(2, "[SEP]")}],\"normalizer\":{\"type\":\"BertNormalizer\",\"clean_text\":true,\"handle_chinese_chars\":true,\"strip_accents\":null,\"lowercase\":true},\"pre_tokenizer\":{\"type\":\"BertPreTokenizer\"},\"post_processor\":$ENDS,\"model\":{\"type\":\"WordPiece\",\"unk_token\":\"[UNK]\",\"vocab\":{\"[UNK]\":0,\"[CLS]\":1,\"[SEP]\":2,\"play\":3,\"##ing\":4,\"cafe\":5,\"!\":6,\"\\u4e2d\":7}}}"
+}
+
+test "WordPiece: small letters, no accents, parts of words, unknown words and places" {
+    let t = opened(word_piece_file())?
+    defer Tokens.close(move t)
+    let f = t.encode("Playing Café! x中")
+    assert f.ids == [3, 4, 5, 6, 0, 7]
+    assert f.from == [0, 4, 8, 13, 15, 16]
+    assert f.to == [4, 7, 13, 14, 16, 19]
+    assert t.first() == 1
+    assert t.last() == 2
+    assert t.encode("play[SEP]play").ids == [3, 2, 3]
+    assert t.encode("").ids.is_empty()
+    assert t.encode(" \t\n").ids.is_empty()
+}
+
+test "pairs: the lowest rank first, bytes for what is not in the vocabulary" {
+    let json = "{\"added_tokens\":[${added(0, "[CLS]")},${added(1, "[SEP]")}],\"normalizer\":{\"type\":\"Replace\"},\"pre_tokenizer\":{\"type\":\"Metaspace\"},\"post_processor\":$ENDS,\"model\":{\"type\":\"BPE\",\"unk_token\":\"[CLS]\",\"vocab\":{\"[CLS]\":0,\"[SEP]\":1,\"▁\":2,\"a\":3,\"b\":4,\"ab\":5,\"▁a\":6,\"▁ab\":7,\"<0xC3>\":8,\"<0xA9>\":9},\"merges\":[[\"a\",\"b\"],[\"▁\",\"a\"],[\"▁\",\"ab\"]]}}"
+    let t = opened(json)?
+    defer Tokens.close(move t)
+    assert t.encode("ab a").ids == [7, 6]
+    assert t.encode("aab").ids == [6, 5]
+    assert t.encode("aé").ids == [6, 8, 9]
+}
+
+test "unigram: the best sum of scores, and unknown characters that touch are one" {
+    let json = "{\"added_tokens\":[${added(0, "[CLS]")},${added(1, "[SEP]")}],\"normalizer\":null,\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":[{\"type\":\"WhitespaceSplit\"},{\"type\":\"Metaspace\"}]},\"post_processor\":$ENDS,\"model\":{\"type\":\"Unigram\",\"unk_id\":2,\"vocab\":[[\"[CLS]\",0],[\"[SEP]\",0],[\"<unk>\",0],[\"▁\",-2],[\"a\",-3],[\"b\",-3],[\"ab\",-4],[\"▁a\",-6]]}}"
+    let t = opened(json)?
+    defer Tokens.close(move t)
+    assert t.encode("ab").ids == [3, 6]
+    let f = t.encode("a zz b")
+    assert f.ids == [3, 4, 3, 2, 3, 5]
+    assert f.from[3] == 2 && f.to[3] == 4
+}
+
+test "marks are ordered and put together as Unicode says" {
+    let t = Text.of("a\u{0301}\u{0323} \u{1100}\u{1161}\u{11A8} e\u{0301}")
+    t.compose()
+    assert t.string() == "\u{1EA1}\u{0301} \u{AC01} é"
+    let u = Text.of("Ấ가x")
+    u.strip_accents()
+    assert u.string() == "A\u{1100}\u{1161}x"
+}
+
+test "a word of GPT-2" {
+    let c = Text.of("don't  stop 42!? ").chars
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < c.len() {
+        at = gpt_word(c, at)
+        ends.push(at)
+    }
+    assert ends == [3, 5, 6, 11, 14, 16, 17]
+}
+
+test "a broken file is refused" {
+    assert try { make("{")? } is .Err(_)
+    assert try { make("{\"model\":{\"type\":\"Other\",\"vocab\":{}}}")? } is .Err(_)
+    assert !is_table([1, 2, 3])
+}

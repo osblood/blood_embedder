@@ -1,0 +1,16 @@
+/// The one program of the service: its server and its command line.
+Package {
+    name: "embedder"
+    entry: "embedder.main"
+    // services/hero_provider_embedder in the program: gen/carried.c is made by `make gen`.
+    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "rpcbin" },
+        Dep { name: "command_line" },
+        Dep { name: "tensor", source: .Path { path: "../lib/tensor" }, allow_ffi: true },
+        Dep { name: "engine", source: .Path { path: "../lib/engine" }, allow_ffi: true, caps: [.Fs, .Process] },
+        Dep { name: "meaning", source: .Path { path: "../lib/meaning" } },
+        Dep { name: "language", source: .Path { path: "../lib/language" } },
+        Dep { name: "limits", source: .Path { path: "../lib/limits" } },
+    ]
+}

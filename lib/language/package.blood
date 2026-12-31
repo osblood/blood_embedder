@@ -1,0 +1,5 @@
+/// Tells in which language a text is written, as the Rust library `whatlang` does.
+Package {
+    name: "language"
+    deps: []
+}

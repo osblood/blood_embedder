@@ -1,0 +1,63 @@
+/// What the domain `embed` does: the vectors of texts, and how well passages answer a question.
+namespace embedder.embed
+
+pub layer EmbedApi.Live: EmbedApi needs { engine.Engine, embedder.usage.Usage } {
+    fn embed(request: EmbedRequest) -> EmbedResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("embed.embed", embedder.texts.bytes(request.texts), request.texts.len(), std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let model = embedder.texts.model_of(level)
+        let got = embedder.texts.embed(level, request.texts)?
+        let precision = if model.small_answer { "int8" } else { "fp32" }
+        let all: Vec<EmbeddingVector> = []
+        for v in got.rows {
+            if model.small_answer {
+                let (values, scale) = meaning.whole(v)
+                all.push(EmbeddingVector { values, precision: precision.clone(), scale: .Some(scale) })
+            } else { all.push(EmbeddingVector { values: v.clone(), precision: precision.clone() }) }
+        }
+        embedder.usage.Usage.done(call)
+        EmbedResult { embeddings: all, precision, dimensions: model.plan.wide.to_u32(), quality: level.to_u32(), model: model.id.clone(), truncated: .Some(got.cut.to_u32()) }
+    }
+
+    fn embed_packed(request: PackedRequest) -> PackedResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("embed.embed_packed", embedder.texts.bytes(request.texts), request.texts.len(), std.u64.MAX)?
+        let .Some(bits) = meaning.bits(request.format) else { fail embedder.texts.invalid("unknown format \"${request.format}\"; use int8, int4, int2 or bit") }
+        let level = embedder.texts.level(request.quality)?
+        let model = embedder.texts.model_of(level)
+        let wide = if request.dimensions is .Some(d) { d.to_u64() } else { model.plan.wide }
+        if wide == 0 || wide > model.plan.wide || wide % 8 != 0 { fail embedder.texts.invalid("dimensions is a multiple of 8, at most ${model.plan.wide}; got $wide") }
+        let got = embedder.texts.embed(level, request.texts)?
+        let data: Vec<u8> = Vec.with_capacity(got.rows.len() * wide * bits / 8)
+        for v in got.rows { meaning.pack(v, wide, bits, mut data) }
+        embedder.usage.Usage.done(call)
+        PackedResult {
+            data: std.enc.base64_str(data, .Standard), format: if request.format == "" { "int4" } else { request.format.clone() }, dimensions: wide.to_u32(),
+            bytes_per_vector: (wide * bits / 8).to_u32(), count: got.rows.len().to_u32(), quality: level.to_u32(), model: model.id.clone(),
+        }
+    }
+
+    fn embed_long(request: EmbedLongRequest) -> EmbedLongResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("embed.embed_long", embedder.texts.bytes(request.texts), request.texts.len(), std.u64.MAX)?
+        let most = if request.max_length == 0 { 8192 } else { request.max_length.to_u64() }
+        let rows = engine.Engine.embed_long(request.texts, most, request.chunking == "mean") catch { e =>
+            fail embedder.texts.heavy(e, "long", "Long-context embedder (embedder_long / ModernBERT) not loaded: `embed_long` is unavailable until its checkpoint finishes downloading.")
+        }
+        embedder.usage.Usage.done(call)
+        EmbedLongResult {
+            embeddings: [EmbeddingVector { values: v.clone(), precision: "fp32" } for v in rows], precision: "fp32",
+            dimensions: if rows.is_empty() { 768 } else { rows[0].len().to_u32() }, model: "modernbert-embed-long",
+        }
+    }
+
+    fn rerank(request: RerankRequest) -> RerankResult fails { rpcbin.Fault } {
+        let passages = [d.text.clone() for d in request.docs]
+        let call = embedder.usage.Usage.enter("embed.rerank", request.query.len() + embedder.texts.bytes(passages), passages.len(), std.u64.MAX)?
+        let scores = engine.Engine.rerank(request.query, passages) catch { e =>
+            fail embedder.texts.heavy(e, "rerank", "Reranker not available: its model file is not on disk yet; it is downloaded in the background, try again later.")
+        }
+        let order = meaning.ranked(scores)
+        order.truncate((request.top_k ?? 10).to_u64())
+        embedder.usage.Usage.done(call)
+        RerankResult { results: [RankedDoc { id: request.docs[i].id.clone(), score: scores[i] } for i in order] }
+    }
+}

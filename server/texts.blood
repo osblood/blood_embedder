@@ -1,0 +1,45 @@
+/// What all domains need: the level of quality that a caller asks for, the vectors, and what goes wrong in words.
+namespace embedder.texts
+
+pub fn invalid(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32602, text: text.clone() } }
+
+pub fn unavailable(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32001, text: text.clone() } }
+
+/// The level that a caller asked for; without one the default.
+pub fn level(asked: Option<u8>) -> u64 fails { rpcbin.Fault } {
+    let .Some(q) = asked else { return engine.DEFAULT_LEVEL }
+    if q < 1 || q > 6 { fail invalid("quality $q is not a quality level: use 1 to 6 (5 multilingual, 6 light multilingual), or leave it out for 6") }
+    q.to_u64()
+}
+
+pub fn model_of(level: u64) -> engine.Model needs { engine.Engine } { engine.Engine.models()[level - 1].clone() }
+
+pub fn embed(level: u64, texts: Vec<str>) -> engine.Vectors needs { engine.Engine } fails { rpcbin.Fault } {
+    engine.Engine.embed(level, texts) catch {
+        engine.Trouble.Missing => fail unavailable("Embedder not available for quality $level: its model file is not on disk yet; it is downloaded in the background, try again later"),
+        engine.Trouble.Unread => fail unavailable("Embedder not available for quality $level: its model file failed to load (see the service log)"),
+        engine.Trouble.Invalid { text } => fail invalid(text),
+    }
+}
+
+/// For the models that are not embedders: `name` is what the model is called, `missing` what to say without its file.
+pub fn heavy(e: engine.Trouble, name: str, missing: str) -> rpcbin.Fault {
+    match e {
+        .Missing => unavailable(missing),
+        .Unread => unavailable("the $name model is on disk but failed to load (see the service log)"),
+        .Invalid { text } => invalid(text),
+    }
+}
+
+pub fn bytes(texts: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for t in texts { n += t.len() }
+    n
+}
+
+/// `first` and then `others`.
+pub fn before(first: str, others: Vec<str>) -> Vec<str> {
+    let all = [first.clone()].to_vec()
+    for t in others { all.push(t.clone()) }
+    all
+}

@@ -1,0 +1,45 @@
+/// What the domain `entities` does: names of people, places and organisations in a text, and what is private in it.
+namespace embedder.entities
+
+/// What a label of one of the two models is called here.
+priv fn called(which: u64, label: str) -> str {
+    if which == engine.NAMES { return match label { "PER" => "PERSON", "LOC" => "LOCATION", _ => label.clone() } }
+    match label {
+        "PHONENUMBER" => "PII_PHONE",
+        "STREET" | "SECONDARYADDRESS" | "BUILDINGNUMBER" | "ZIPCODE" | "COUNTY" | "STATE" | "CITY" => "PII_ADDRESS",
+        "FIRSTNAME" | "LASTNAME" | "MIDDLENAME" | "PREFIX" => "PII_PERSON",
+        "CREDITCARDNUMBER" => "PII_CREDIT_CARD",
+        "IP" | "IPV4" | "IPV6" => "PII_IP",
+        "DATE" | "TIME" => label.clone(),
+        "AMOUNT" | "CURRENCY" | "CURRENCYNAME" | "CURRENCYCODE" | "CURRENCYSYMBOL" => "MONEY",
+        _ => "PII_$label",
+    }
+}
+
+pub layer EntitiesApi.Live: EntitiesApi needs { engine.Engine, embedder.usage.Usage } {
+    fn extract_entities(text: str) -> ExtractResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("entities.extract_entities", text.len(), 1, std.u64.MAX)?
+        let out = ExtractResult {}
+        let trouble: Option<engine.Trouble> = .None
+        // Either of the two models is enough for an answer.
+        for (which, name) in [(engine.NAMES, "bert-base-ner"), (engine.PRIVATE, "deberta-ai4privacy")] {
+            match (try engine.Engine.find(which, text)) {
+                .Ok(found) => {
+                    out.model = if out.model == "" { name.clone() } else { "${out.model}+$name" }
+                    for s in found {
+                        out.entities.push(ExtractedEntity { text: text[s.from..s.to].clone(), label: called(which, s.label), confidence: s.sure, start: s.from.to_u32(), end: s.to.to_u32() })
+                    }
+                },
+                .Err(e) => trouble = .Some(e),
+            }
+        }
+        if out.model == "" {
+            if trouble is .Some(e) {
+                fail embedder.texts.heavy(e, "entities", "Token-classifier (NER/PII) models not loaded: the `entities` domain is unavailable until at least one checkpoint finishes downloading.")
+            }
+        }
+        out.entities.sort_by({ a, b => if a.start != b.start { a.start.cmp(b.start) } else { a.end.cmp(b.end) } })
+        embedder.usage.Usage.done(call)
+        out
+    }
+}

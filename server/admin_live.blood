@@ -1,0 +1,92 @@
+/// What the domain `admin` does: how the service is, for people and programs that look after it.
+namespace embedder.admin
+
+/// Which models `models_list` names. The last two are what programs made for OpenAI ask for: levels 2 and 4.
+priv const LISTED: [str; 8] = ["bekko-a8m", "bge-small-q1", "bge-small-q2", "bge-base-q3", "bge-base-q4", "gte-multilingual-base", "text-embedding-3-small", "text-embedding-3-large"]
+priv const FILES: [(u64, str); 7] = [
+    (5, "Q6 Light 384d, the default"), (1, "Q2 FP32 384d"), (0, "Q1 INT8 384d"), (3, "Q4 FP32 768d"), (2, "Q3 INT8 768d"),
+    (4, "Q5 Multilingual INT8 768d"), (engine.RERANKER, "Reranker INT8"),
+]
+/// Seconds without a question after which a model leaves the memory.
+pub const IDLE_SECS: u64 = 300
+
+/// A number of kilobytes in one of the files of the kernel, in bytes. 0: it is not there.
+priv fn kilobytes(text: str, name: str) -> u64 {
+    for line in text.lines() {
+        if line.starts_with("$name:") {
+            let n: u64 = 0
+            let bytes: [u8] = line
+            for b in bytes { if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() } }
+            return n * 1024
+        }
+    }
+    0
+}
+
+priv fn health_now() -> HealthResult { HealthResult { status: "ok", r#service: embedder.NAME, version: embedder.VERSION, models_ready: true } }
+
+pub layer AdminApi.Live(pid: u64): AdminApi needs { engine.Engine, embedder.usage.Usage, rpcbin.Caller, std.sys.Fs } {
+    fn health() -> HealthResult fails { rpcbin.Fault } { health_now() }
+    fn system_ping() -> HealthResult fails { rpcbin.Fault } { health_now() }
+
+    fn models_list() -> ModelsListResult fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        let ids = [id.clone() for id in LISTED]
+        let reranker = engine.Engine.models()[engine.RERANKER].id.clone()
+        if engine.Engine.states()[engine.RERANKER].available { ids.push(reranker) }
+        ModelsListResult { object: "list", data: [ModelEntry { id: id.clone(), object: "model", owned_by: embedder.NAME } for id in ids] }
+    }
+
+    fn status() -> StatusResult fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        let p = engine.Engine.progress()
+        let states = engine.Engine.states()
+        let l = embedder.usage.Usage.health()
+        let last = [s.label.clone() for s in states if s.loaded]
+        StatusResult {
+            status: "ok", models_ready: true, models_root: engine.Engine.root(),
+            download: DownloadProgress {
+                current_file: p.current.clone(), bytes_downloaded: p.bytes, bytes_total: p.total, files_done: p.files_done.to_u32(), files_total: p.files.to_u32(),
+                finished: p.finished, bytes_total_all: p.all_total, bytes_downloaded_all: p.all_bytes,
+            },
+            model_load: ModelLoadProgress { models_done: last.len().to_u32(), models_total: states.len().to_u32(), last_loaded: if last.is_empty() { "" } else { last[last.len() - 1].clone() } },
+            limits_warnings: l.warnings.clone(), limits_errors: l.errors.clone(), limits_age_ms: l.age_ms,
+        }
+    }
+
+    fn mem_info() -> MemInfoResult fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        let models = engine.Engine.models()
+        let states = engine.Engine.states()
+        let root = engine.Engine.root()
+        let files: Vec<ModelFile> = []
+        let total: u64 = 0
+        for (i, label) in FILES {
+            let m = models[i].clone()
+            let bytes = if (try std.sys.Fs.stat("$root/${m.folder}/${m.file}")) is .Ok(s) { s.len } else { 0 }
+            total += bytes
+            files.push(ModelFile { label: label.clone(), dir: m.folder.clone(), file: m.file.clone(), bytes, present: bytes > 0 })
+        }
+        let open: u32 = 0
+        for i in 0..engine.EMBEDDERS { if states[i].loaded { open += 1 } }
+        let own = std.sys.Fs.read_text("/proc/self/status") ?? ""
+        let all = std.sys.Fs.read_text("/proc/meminfo") ?? ""
+        let (most, free) = (kilobytes(all, "MemTotal"), kilobytes(all, "MemAvailable"))
+        MemInfoResult {
+            process: ProcMem { pid: pid.to_u32(), rss_bytes: kilobytes(own, "VmRSS") },
+            system: SysMem { total_bytes: most, used_bytes: most - free, available_bytes: free },
+            // All models run in this process: there are no workers.
+            models: ModelsMem {
+                root, loaded_embedders: open, reranker_loaded: states[engine.RERANKER].loaded, total_disk_bytes: total, files,
+                states: [ModelState { name: s.label.clone(), loaded: s.loaded, available: s.available, calls: s.calls, loads: s.loads, idle_secs: s.idle_secs } for s in states],
+                workers: [], idle_unload_secs: IDLE_SECS.to_u32(),
+            },
+        }
+    }
+
+    /// There is no ONNX Runtime: the engine is in this program.
+    fn ort_info() -> OrtInfoResult fails { rpcbin.Fault } {
+        rpcbin.Caller.who().require_admin()?
+        OrtInfoResult { installed: false, version: "not used", path: "", min_version: "" }
+    }
+}

@@ -1,0 +1,239 @@
+/// One text through the layers.
+///
+/// Each text goes by itself, so no token is filling and nothing has to be masked for that. With `spread` the work on one
+/// text is cut in pieces of rows for all threads; without it the caller runs several texts at the same time.
+namespace encoder
+
+/// So many rows of the attention are worked out together: their numbers stay in the second cache.
+const BLOCK: u64 = 48
+
+/// How many rows go to one thread. All of them: the caller does the work itself.
+priv fn piece(spread: bool, rows: u64) -> u64 needs { std.tasks.Tasks } {
+    let threads = if spread { std.tasks.Tasks.width() } else { 1 }
+    // Six rows is what the product takes at once.
+    if threads < 2 || rows < 12 { rows } else { (rows + threads * 6 - 1) / (threads * 6) * 6 }
+}
+
+/// The keys and values of one head, laid out for the product.
+/// `far`, only with `Plan.distances`: for each key, what it makes of each distance.
+priv struct Head { keys: tensor.Panels, values: tensor.Panels, far: Vec<f32> }
+
+/// `x` holds `wide` numbers for each token, and gets the answer.
+pub fn Encoder.layers(e: Encoder, mut x: Vec<f32>, spread: bool) needs { std.tasks.Tasks, tensor.Quick } {
+    let d = e.plan.wide
+    let size = d / e.plan.heads
+    let count = x.len() / d
+    let each = piece(spread, count)
+    let heads: Vec<Head> = [Head { keys: tensor.Panels.empty(), values: tensor.Panels.empty(), far: [] } for _ in 0..e.plan.heads]
+    let qkv: Vec<f32> = Vec.filled(count * d * 3, 0.0)
+    let next: Vec<f32> = Vec.filled(count * d, 0.0)
+    let few = spread && std.tasks.Tasks.width() > 1 && count < std.tasks.Tasks.width() * 6
+    for l in e.layers {
+        if few {
+            e.short(l, mut x, mut qkv, mut heads, count)
+            continue
+        }
+        if l.qkv.w is .Small { .. } {
+            e.small(l, mut x, mut qkv, mut heads, count, each)
+            continue
+        }
+        if each == count {
+            e.make_qkv(l, x, 0, mut qkv)
+            for h in 0..heads.len() { heads[h].lay_out(l, qkv, h, count, d, size) }
+            e.finish(l, x, qkv, heads, count, 0, mut next)
+        } else {
+            std.tasks.par_for_chunks_mut(mut qkv, each * d * 3) { i, mut part => e.make_qkv(l, x, i * each, mut part) }
+            std.tasks.par_for_chunks_mut(mut heads, 1) { h, mut one => one[0].lay_out(l, qkv, h, count, d, size) }
+            std.tasks.par_for_chunks_mut(mut next, each * d) { i, mut part => e.finish(l, x, qkv, heads, count, i * each, mut part) }
+        }
+        std.mem.swap(mut x, mut next)
+    }
+}
+
+/// A whole layer for a short text: only the products are for all threads, each in columns.
+pub fn Encoder.short(e: Encoder, l: Layer, mut x: Vec<f32>, mut qkv: Vec<f32>, mut heads: Vec<Head>, count: u64) needs { std.tasks.Tasks, tensor.Quick } {
+    let d = e.plan.wide
+    let (part, seen): (Vec<f32>, Vec<f32>) = (x.clone(), Vec.filled(count * d, 0.0))
+    l.before.rows(mut part, e.plan.tiny)
+    l.qkv.rows_spread(part, mut qkv)
+    if l.near { turn_all(e.near_turns, mut qkv, d, e.plan.heads, e.plan.calm(), 0) } else { turn_all(e.turns, mut qkv, d, e.plan.heads, e.plan.calm(), 0) }
+    for h in 0..heads.len() { heads[h].lay_out(l, qkv, h, count, d, d / e.plan.heads) }
+    e.attend(l, qkv, heads, count, 0, mut seen)
+    l.out.rows_spread(seen, mut part)
+    tensor.add(mut x, part)
+    let wide: Vec<f32> = Vec.filled(count * e.plan.inner, 0.0)
+    if e.plan.norm_first {
+        tensor.copy(x, mut part)
+        l.middle.rows(mut part, e.plan.tiny)
+        l.up.rows_spread(part, mut wide)
+    } else {
+        l.middle.rows(mut x, e.plan.tiny)
+        l.up.rows_spread(x, mut wide)
+    }
+    let narrow = bend(e.plan.curve, mut wide, e.plan.inner)
+    l.down.rows_spread(wide[0..count * narrow], mut part)
+    tensor.add(mut x, part)
+    l.after.rows(mut x, e.plan.tiny)
+}
+
+/// A whole layer with weights of 8 bits. Each product waits for the one before it: its scale comes from all rows.
+pub fn Encoder.small(e: Encoder, l: Layer, mut x: Vec<f32>, mut qkv: Vec<f32>, mut heads: Vec<Head>, count: u64, each: u64) needs { std.tasks.Tasks, tensor.Quick } {
+    let d = e.plan.wide
+    let size = d / e.plan.heads
+    let inner = e.plan.inner
+    let s = l.qkv.w.scale(x)
+    std.tasks.par_for_chunks_mut(mut qkv, each * d * 3) { i, mut part =>
+        let n = part.len() / (d * 3)
+        l.qkv.rows_scaled(x[i * each * d..(i * each + n) * d], s, mut part)
+        if l.near { turn_all(e.near_turns, mut part, d, e.plan.heads, e.plan.calm(), i * each) } else { turn_all(e.turns, mut part, d, e.plan.heads, e.plan.calm(), i * each) }
+    }
+    std.tasks.par_for_chunks_mut(mut heads, 1) { h, mut one => one[0].lay_out(l, qkv, h, count, d, size) }
+    let seen: Vec<f32> = Vec.filled(count * d, 0.0)
+    std.tasks.par_for_chunks_mut(mut seen, each * d) { i, mut part => e.attend(l, qkv, heads, count, i * each, mut part) }
+    let s = l.out.w.scale(seen)
+    std.tasks.par_for_chunks_mut(mut x, each * d) { i, mut part =>
+        let own: Vec<f32> = Vec.filled(part.len(), 0.0)
+        l.out.rows_scaled(seen[i * each * d..i * each * d + part.len()], s, mut own)
+        tensor.add(mut part, own)
+        l.middle.rows(mut part, e.plan.tiny)
+    }
+    // The wide part, with its rows closed up after the gate.
+    let s = l.up.w.scale(x)
+    let half = l.down.w.rows()
+    let bent: Vec<f32> = Vec.filled(count * half, 0.0)
+    std.tasks.par_for_chunks_mut(mut bent, each * half) { i, mut part =>
+        let n = part.len() / half
+        let wide: Vec<f32> = Vec.filled(n * inner, 0.0)
+        l.up.rows_scaled(x[i * each * d..(i * each + n) * d], s, mut wide)
+        let _ = bend(e.plan.curve, mut wide, inner)
+        tensor.copy(wide[0..n * half], mut part)
+    }
+    let s = l.down.w.scale(bent)
+    std.tasks.par_for_chunks_mut(mut x, each * d) { i, mut part =>
+        let n = part.len() / d
+        let own: Vec<f32> = Vec.filled(part.len(), 0.0)
+        l.down.rows_scaled(bent[i * each * half..(i * each + n) * half], s, mut own)
+        tensor.add(mut part, own)
+        l.after.rows(mut part, e.plan.tiny)
+    }
+}
+
+/// Queries, keys and values of some rows.
+pub fn Encoder.make_qkv(e: Encoder, l: Layer, x: [f32], first: u64, mut part: [f32]) needs { tensor.Quick } {
+    let d = e.plan.wide
+    let rows = part.len() / (d * 3)
+    let input = x[first * d..(first + rows) * d]
+    if l.before.weight.is_empty() { l.qkv.rows(input, mut part) } else {
+        let own = input.to_vec()
+        l.before.rows(mut own, e.plan.tiny)
+        l.qkv.rows(own, mut part)
+    }
+    if l.near { turn_all(e.near_turns, mut part, d, e.plan.heads, e.plan.calm(), first) } else { turn_all(e.turns, mut part, d, e.plan.heads, e.plan.calm(), first) }
+}
+
+/// The positions go in the queries and keys, and the queries are made smaller for the softmax.
+priv fn turn_all(turns: Turns, mut part: [f32], d: u64, heads: u64, by: f32, first: u64) {
+    let size = d / heads
+    for r in 0..part.len() / (d * 3) {
+        for h in 0..heads {
+            let q = r * d * 3 + h * size
+            if turns.half > 0 {
+                turns.turn(mut part, q, first + r, by)
+                turns.turn(mut part, q + d, first + r, 1.0)
+            } else { tensor.scale(mut part[q..q + size], by) }
+        }
+    }
+}
+
+pub fn Head.lay_out(mut o: Head, l: Layer, qkv: [f32], h: u64, count: u64, d: u64, size: u64) {
+    if !l.far_queries.is_empty() {
+        if o.far.len() != count * DISTANCES { o.far = Vec.filled(count * DISTANCES, 0.0) }
+        tensor.product_part(qkv, d + h * size, d * 3, count, l.far_queries[h], 0, size, mut o.far, 0, DISTANCES, 0, DISTANCES)
+        tensor.scale(mut o.far, 1.0 / std.f32.sqrt(size.to_f32() * 3.0))
+    }
+    o.keys.fill_turned(qkv, d + h * size, d * 3, size, count)
+    o.values.fill(qkv, 2 * d + h * size, d * 3, count, size)
+}
+
+/// The rest of the layer for some rows: attention, and the wide part.
+pub fn Encoder.finish(e: Encoder, l: Layer, x: [f32], qkv: [f32], heads: [Head], count: u64, first: u64, mut part: [f32]) needs { tensor.Quick } {
+    let d = e.plan.wide
+    let rows = part.len() / d
+    let seen: Vec<f32> = Vec.filled(rows * d, 0.0)
+    e.attend(l, qkv, heads, count, first, mut seen)
+    l.out.rows(seen, mut part)
+    tensor.add(mut part, x[first * d..(first + rows) * d])
+    // `part` is now the input of the wide part, and `seen` is free.
+    let wide: Vec<f32> = Vec.filled(rows * e.plan.inner, 0.0)
+    if e.plan.norm_first {
+        tensor.copy(part, mut seen)
+        l.middle.rows(mut seen, e.plan.tiny)
+        l.up.rows(seen, mut wide)
+    } else {
+        l.middle.rows(mut part, e.plan.tiny)
+        l.up.rows(part, mut wide)
+    }
+    let narrow = bend(e.plan.curve, mut wide, e.plan.inner)
+    l.down.rows(wide[0..rows * narrow], mut seen)
+    tensor.add(mut part, seen)
+    l.after.rows(mut part, e.plan.tiny)
+}
+
+/// The curve of the wide part, on rows of `inner` numbers. Answers how many are left in a row; the rows close up.
+priv fn bend(curve: Curve, mut x: [f32], inner: u64) -> u64 {
+    match curve {
+        .Gelu => { tensor.gelu(mut x); inner },
+        .FastGelu => { tensor.fast_gelu(mut x); inner },
+        .GatedFirst | .GatedLast => {
+            let half = inner / 2
+            let row: Vec<f32> = Vec.filled(inner, 0.0)
+            let (gate, value): (u64, u64) = if curve is .GatedFirst { (0, half) } else { (half, 0) }
+            for r in 0..x.len() / inner {
+                tensor.copy(x[r * inner..(r + 1) * inner], mut row)
+                tensor.gated_gelu(row[gate..gate + half], row[value..value + half], mut x[r * half..(r + 1) * half])
+            }
+            half
+        },
+    }
+}
+
+/// What the tokens `first`.. see of all others.
+pub fn Encoder.attend(e: Encoder, l: Layer, qkv: [f32], heads: [Head], count: u64, first: u64, mut seen: [f32]) {
+    let d = e.plan.wide
+    let size = d / e.plan.heads
+    let rows = seen.len() / d
+    let near = l.near
+    let shares: Vec<f32> = Vec.filled(std.num.min(BLOCK, rows) * count, 0.0)
+    let far: Vec<f32> = Vec.filled(if l.far_keys.is_empty() { 0 } else { std.num.min(BLOCK, rows) * DISTANCES }, 0.0)
+    let at: u64 = 0
+    while at < rows {
+        let n = std.num.min(BLOCK, rows - at)
+        let top = first + at
+        let (lo, hi): (u64, u64) = if near { (if top > e.plan.near { (top - e.plan.near) / 16 * 16 } else { 0 }, std.num.min(count, top + n + e.plan.near)) } else { (0, count) }
+        for h in 0..e.plan.heads {
+            tensor.product_part(qkv, top * d * 3 + h * size, d * 3, n, heads[h].keys, 0, size, mut shares, 0, count, lo, hi)
+            if !far.is_empty() {
+                tensor.product_part(qkv, top * d * 3 + h * size, d * 3, n, l.far_keys[h], 0, size, mut far, 0, DISTANCES, 0, DISTANCES)
+                for r in 0..n { add_far(far[r * DISTANCES..(r + 1) * DISTANCES], heads[h].far, e.distances, top + r + e.plan.longest, mut shares[r * count..(r + 1) * count]) }
+            }
+            for r in 0..n {
+                if near {
+                    let me = top + r
+                    for j in lo..hi { if j + e.plan.near < me || j > me + e.plan.near { shares[r * count + j] = -3.0e38 } }
+                }
+                tensor.softmax(mut shares[r * count + lo..r * count + hi])
+            }
+            tensor.product_part(shares, 0, count, n, heads[h].values, lo, hi, mut seen, at * d + h * size, d, 0, size)
+        }
+        at += n
+    }
+}
+
+/// Adds to what one token sees of each other what their distance makes of it. `here` is the place of its own distance 0 in `steps`.
+@overflow(wrap)
+priv fn add_far(own: [f32], keys: [f32], steps: [u32], here: u64, mut shares: [f32]) {
+    for k in 0..shares.len() {
+        let b = steps[here - k].to_u64()
+        shares[k] = shares[k] + own[b] + keys[k * DISTANCES + b]
+    }
+}

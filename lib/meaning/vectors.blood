@@ -1,0 +1,105 @@
+/// Comparing vectors, and making them small.
+namespace meaning
+
+/// The angle between two vectors as a number from -1 to 1. 0 when one is empty or they do not fit.
+pub fn cosine(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() { return 0.0 }
+    let (ab, aa, bb) = (0.0f32, 0.0f32, 0.0f32)
+    // Eight sums beside each other: the compiler makes one instruction of them.
+    let (x, y, z): ([f32; 8], [f32; 8], [f32; 8]) = ([0.0; 8], [0.0; 8], [0.0; 8])
+    let i: u64 = 0
+    while i + 8 <= a.len() {
+        for k in 0..8 {
+            let (p, q) = (a[i + k], b[i + k])
+            x[k] += p * q
+            y[k] += p * p
+            z[k] += q * q
+        }
+        i += 8
+    }
+    for k in 0..8 { ab += x[k]; aa += y[k]; bb += z[k] }
+    while i < a.len() {
+        ab += a[i] * b[i]
+        aa += a[i] * a[i]
+        bb += b[i] * b[i]
+        i += 1
+    }
+    // Exactly 1 for two equal vectors, so that equal texts are found with the threshold 1.
+    let size = std.f64.sqrt(aa.to_f64() * bb.to_f64())
+    if size > 0.0 { (ab.to_f64() / size).to_f32() } else { 0.0 }
+}
+
+pub fn distance(a: [f32], b: [f32]) -> f32 { 1.0 - cosine(a, b) }
+
+/// The mean of the rows `which` of `all`.
+pub fn centre(all: Vec<Vec<f32>>, which: Vec<u64>) -> Vec<f32> {
+    if which.is_empty() { return [] }
+    let out: Vec<f32> = Vec.filled(all[which[0]].len(), 0.0)
+    for w in which { for i in 0..out.len() { out[i] += all[w][i] } }
+    for i in 0..out.len() { out[i] = out[i] / which.len().to_f32() }
+    out
+}
+
+/// Shares that are 1 together, larger for a larger score.
+pub fn softmax(scores: Vec<f32>) -> Vec<f32> {
+    if scores.is_empty() { return [] }
+    let most = scores[0]
+    for s in scores { if s > most { most = s } }
+    let out = [std.f32.exp(s - most) for s in scores]
+    let sum: f32 = 0.0
+    for x in out { sum += x }
+    [x / sum for x in out]
+}
+
+/// The numbers 0..n ordered by a score, the highest first; equal ones stay in order.
+pub fn ranked(scores: Vec<f32>) -> Vec<u64> {
+    let order = [i for i in 0..scores.len()]
+    order.sort_by({ a, b => if scores[a] > scores[b] { .Less } else if scores[a] < scores[b] { .Greater } else { .Equal } })
+    order
+}
+
+/// A vector as whole numbers from -127 to 127, and what one of them stands for is `scale` / 127.
+pub fn whole(v: Vec<f32>) -> (Vec<f32>, f32) {
+    let scale: f32 = 0.0000000001
+    for x in v { scale = std.num.max(scale, std.f32.abs(x)) }
+    ([std.num.clamp(round(x * 127.0 / scale), -127.0, 127.0) for x in v], scale)
+}
+
+/// To the nearest whole number, halves away from zero.
+priv fn round(x: f32) -> f32 { if x >= 0.0 { std.f32.floor(x + 0.5) } else { -std.f32.floor(0.5 - x) } }
+
+/// The bits of one number in a format. None: there is no such format.
+pub fn bits(format: str) -> Option<u64> {
+    match format { "int8" => .Some(8), "" | "int4" => .Some(4), "int2" => .Some(2), "bit" => .Some(1), _ => .None }
+}
+
+/// Puts the first `wide` numbers of a vector behind `out`, `size` bits each, the lowest bits of a byte first. There is no
+/// scale: only the direction of a vector says something.
+pub fn pack(v: Vec<f32>, wide: u64, size: u64, mut out: Vec<u8>) {
+    let (sum, most) = (0.0f32, 0.000000000001f32)
+    for i in 0..wide {
+        sum += v[i] * v[i]
+        most = std.num.max(most, std.f32.abs(v[i]))
+    }
+    let usual = std.num.max(std.f32.sqrt(sum / wide.to_f32()), 0.000000000001)
+    let byte: u64 = 0
+    for i in 0..wide {
+        let x = v[i]
+        let code: u64 = match size {
+            8 => low(round(x / most * 127.0), 256),
+            // The few numbers of more than 2.5 times the usual size are cut, so that the steps are for the others.
+            4 => low(std.num.clamp(round(x / (2.5 * usual) * 7.0), -7.0, 7.0), 16),
+            2 => if x >= 0.0 { if x > 0.98 * usual { 3 } else { 2 } } else if -x > 0.98 * usual { 0 } else { 1 },
+            _ => if x >= 0.0 { 1 } else { 0 },
+        }
+        byte = byte | code << (i * size % 8)
+        if (i + 1) * size % 8 == 0 {
+            out.push(byte.to_u8())
+            byte = 0
+        }
+    }
+    if wide * size % 8 != 0 { out.push(byte.to_u8()) }
+}
+
+/// A whole number from -m/2 to m/2 in two's complement.
+priv fn low(x: f32, m: u64) -> u64 { if x < 0.0 { m - (-x).to_u64() } else { x.to_u64() } }

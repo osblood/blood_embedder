@@ -1,0 +1,59 @@
+# hero_provider_embedder.classify — zero-shot classification, intent routing, LID
+
+# Candidate class; description + examples mean-pooled into centroid
+Label = {
+  name:        str
+  description: str
+  examples:    [str]  # []=pure zero-shot
+}
+
+Prediction = {
+  label:      str  # Label.name
+  confidence: f32  # [0, 1] (uncalibrated cosine)
+}
+
+ClassifyRequest = {
+  text:        str
+  labels:      [Label]
+  multi_label: bool     # false=softmax (len 1); true=independent
+  min_score:   f32      # drop below; 0.0=all
+  quality?:    u8       # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+ClassifyResult = {
+  predictions: [Prediction]  # best-first; len 1 if softmax
+  model:       str
+}
+
+IntentRequest = {
+  text:         str
+  capabilities: [Label]
+  min_score?:   f32      # ?=0.35 (uncalibrated)
+  min_margin?:  f32      # min lead over #2; ?=0.05
+  quality?:     u8       # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+IntentResult = {
+  capability:   str           # ""=not accepted
+  confidence:   f32           # [0, 1]
+  margin:       f32           # #1 minus #2
+  accepted:     bool          # confidence>=min_score && margin>=min_margin
+  alternatives: [Prediction]  # best-first runners-up
+  model:        str
+}
+
+# Dedicated LID model (not zero-shot embedding)
+LanguageResult = {
+  language:     str           # ISO 639-1 ("en", "fr", "zh"); ""=undetermined
+  confidence:   f32           # [0, 1]
+  alternatives: [Prediction]  # Prediction.label = ISO code
+}
+
+service ClassifyService {
+  version:     "0.6.0"
+  description: "Zero-shot embedding classification, intent detection, routing, and language ID."
+
+  classify(request: ClassifyRequest) -> ClassifyResult
+  intent(request: IntentRequest)     -> IntentResult    # capability match + margin gate
+  detect_language(text: str)         -> LanguageResult  # gated on LID backend
+}

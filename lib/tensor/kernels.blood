@@ -1,0 +1,435 @@
+/// Made by scripts/kernels.py. The inner loops of the product: `rows` x (`panels` * 16) numbers of the answer at once.
+namespace tensor
+
+@inline(never)
+@overflow(wrap)
+priv fn kernel_6x1(k: u64, a: [f32], a0: u64, lda: u64, b: [f32], b0: u64, apart: u64, mut c: [f32], c0: u64, ldc: u64, more: bool) {
+    let z = std.simd.f32x8.splat(0.0)
+    let (s0_0, s0_1) = (z, z)
+    let (s1_0, s1_1) = (z, z)
+    let (s2_0, s2_1) = (z, z)
+    let (s3_0, s3_1) = (z, z)
+    let (s4_0, s4_1) = (z, z)
+    let (s5_0, s5_1) = (z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let r2 = a[a0 + 2 * lda..a0 + 2 * lda + k]
+    let r3 = a[a0 + 3 * lda..a0 + 3 * lda + k]
+    let r4 = a[a0 + 4 * lda..a0 + 4 * lda + k]
+    let r5 = a[a0 + 5 * lda..a0 + 5 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 16]
+    for i in 0..k {
+        let x0 = std.simd.f32x8.load_slice(p0, i * 16)
+        let x1 = std.simd.f32x8.load_slice(p0, i * 16 + 8)
+        let t0 = std.simd.f32x8.splat(r0[i])
+        s0_0 = std.simd.f32x8.fma(t0, x0, s0_0)
+        s0_1 = std.simd.f32x8.fma(t0, x1, s0_1)
+        let t1 = std.simd.f32x8.splat(r1[i])
+        s1_0 = std.simd.f32x8.fma(t1, x0, s1_0)
+        s1_1 = std.simd.f32x8.fma(t1, x1, s1_1)
+        let t2 = std.simd.f32x8.splat(r2[i])
+        s2_0 = std.simd.f32x8.fma(t2, x0, s2_0)
+        s2_1 = std.simd.f32x8.fma(t2, x1, s2_1)
+        let t3 = std.simd.f32x8.splat(r3[i])
+        s3_0 = std.simd.f32x8.fma(t3, x0, s3_0)
+        s3_1 = std.simd.f32x8.fma(t3, x1, s3_1)
+        let t4 = std.simd.f32x8.splat(r4[i])
+        s4_0 = std.simd.f32x8.fma(t4, x0, s4_0)
+        s4_1 = std.simd.f32x8.fma(t4, x1, s4_1)
+        let t5 = std.simd.f32x8.splat(r5[i])
+        s5_0 = std.simd.f32x8.fma(t5, x0, s5_0)
+        s5_1 = std.simd.f32x8.fma(t5, x1, s5_1)
+    }
+    put(s0_0, s0_1, mut c, c0 + 0 * ldc + 0, more)
+    put(s1_0, s1_1, mut c, c0 + 1 * ldc + 0, more)
+    put(s2_0, s2_1, mut c, c0 + 2 * ldc + 0, more)
+    put(s3_0, s3_1, mut c, c0 + 3 * ldc + 0, more)
+    put(s4_0, s4_1, mut c, c0 + 4 * ldc + 0, more)
+    put(s5_0, s5_1, mut c, c0 + 5 * ldc + 0, more)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn kernel_4x1(k: u64, a: [f32], a0: u64, lda: u64, b: [f32], b0: u64, apart: u64, mut c: [f32], c0: u64, ldc: u64, more: bool) {
+    let z = std.simd.f32x8.splat(0.0)
+    let (s0_0, s0_1) = (z, z)
+    let (s1_0, s1_1) = (z, z)
+    let (s2_0, s2_1) = (z, z)
+    let (s3_0, s3_1) = (z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let r2 = a[a0 + 2 * lda..a0 + 2 * lda + k]
+    let r3 = a[a0 + 3 * lda..a0 + 3 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 16]
+    for i in 0..k {
+        let x0 = std.simd.f32x8.load_slice(p0, i * 16)
+        let x1 = std.simd.f32x8.load_slice(p0, i * 16 + 8)
+        let t0 = std.simd.f32x8.splat(r0[i])
+        s0_0 = std.simd.f32x8.fma(t0, x0, s0_0)
+        s0_1 = std.simd.f32x8.fma(t0, x1, s0_1)
+        let t1 = std.simd.f32x8.splat(r1[i])
+        s1_0 = std.simd.f32x8.fma(t1, x0, s1_0)
+        s1_1 = std.simd.f32x8.fma(t1, x1, s1_1)
+        let t2 = std.simd.f32x8.splat(r2[i])
+        s2_0 = std.simd.f32x8.fma(t2, x0, s2_0)
+        s2_1 = std.simd.f32x8.fma(t2, x1, s2_1)
+        let t3 = std.simd.f32x8.splat(r3[i])
+        s3_0 = std.simd.f32x8.fma(t3, x0, s3_0)
+        s3_1 = std.simd.f32x8.fma(t3, x1, s3_1)
+    }
+    put(s0_0, s0_1, mut c, c0 + 0 * ldc + 0, more)
+    put(s1_0, s1_1, mut c, c0 + 1 * ldc + 0, more)
+    put(s2_0, s2_1, mut c, c0 + 2 * ldc + 0, more)
+    put(s3_0, s3_1, mut c, c0 + 3 * ldc + 0, more)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn kernel_3x2(k: u64, a: [f32], a0: u64, lda: u64, b: [f32], b0: u64, apart: u64, mut c: [f32], c0: u64, ldc: u64, more: bool) {
+    let z = std.simd.f32x8.splat(0.0)
+    let (s0_0, s0_1, s0_2, s0_3) = (z, z, z, z)
+    let (s1_0, s1_1, s1_2, s1_3) = (z, z, z, z)
+    let (s2_0, s2_1, s2_2, s2_3) = (z, z, z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let r2 = a[a0 + 2 * lda..a0 + 2 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 16]
+    let p1 = b[b0 + 1 * apart..b0 + 1 * apart + k * 16]
+    for i in 0..k {
+        let x0 = std.simd.f32x8.load_slice(p0, i * 16)
+        let x1 = std.simd.f32x8.load_slice(p0, i * 16 + 8)
+        let x2 = std.simd.f32x8.load_slice(p1, i * 16)
+        let x3 = std.simd.f32x8.load_slice(p1, i * 16 + 8)
+        let t0 = std.simd.f32x8.splat(r0[i])
+        s0_0 = std.simd.f32x8.fma(t0, x0, s0_0)
+        s0_1 = std.simd.f32x8.fma(t0, x1, s0_1)
+        s0_2 = std.simd.f32x8.fma(t0, x2, s0_2)
+        s0_3 = std.simd.f32x8.fma(t0, x3, s0_3)
+        let t1 = std.simd.f32x8.splat(r1[i])
+        s1_0 = std.simd.f32x8.fma(t1, x0, s1_0)
+        s1_1 = std.simd.f32x8.fma(t1, x1, s1_1)
+        s1_2 = std.simd.f32x8.fma(t1, x2, s1_2)
+        s1_3 = std.simd.f32x8.fma(t1, x3, s1_3)
+        let t2 = std.simd.f32x8.splat(r2[i])
+        s2_0 = std.simd.f32x8.fma(t2, x0, s2_0)
+        s2_1 = std.simd.f32x8.fma(t2, x1, s2_1)
+        s2_2 = std.simd.f32x8.fma(t2, x2, s2_2)
+        s2_3 = std.simd.f32x8.fma(t2, x3, s2_3)
+    }
+    put(s0_0, s0_1, mut c, c0 + 0 * ldc + 0, more)
+    put(s0_2, s0_3, mut c, c0 + 0 * ldc + 16, more)
+    put(s1_0, s1_1, mut c, c0 + 1 * ldc + 0, more)
+    put(s1_2, s1_3, mut c, c0 + 1 * ldc + 16, more)
+    put(s2_0, s2_1, mut c, c0 + 2 * ldc + 0, more)
+    put(s2_2, s2_3, mut c, c0 + 2 * ldc + 16, more)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn kernel_2x3(k: u64, a: [f32], a0: u64, lda: u64, b: [f32], b0: u64, apart: u64, mut c: [f32], c0: u64, ldc: u64, more: bool) {
+    let z = std.simd.f32x8.splat(0.0)
+    let (s0_0, s0_1, s0_2, s0_3, s0_4, s0_5) = (z, z, z, z, z, z)
+    let (s1_0, s1_1, s1_2, s1_3, s1_4, s1_5) = (z, z, z, z, z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 16]
+    let p1 = b[b0 + 1 * apart..b0 + 1 * apart + k * 16]
+    let p2 = b[b0 + 2 * apart..b0 + 2 * apart + k * 16]
+    for i in 0..k {
+        let x0 = std.simd.f32x8.load_slice(p0, i * 16)
+        let x1 = std.simd.f32x8.load_slice(p0, i * 16 + 8)
+        let x2 = std.simd.f32x8.load_slice(p1, i * 16)
+        let x3 = std.simd.f32x8.load_slice(p1, i * 16 + 8)
+        let x4 = std.simd.f32x8.load_slice(p2, i * 16)
+        let x5 = std.simd.f32x8.load_slice(p2, i * 16 + 8)
+        let t0 = std.simd.f32x8.splat(r0[i])
+        s0_0 = std.simd.f32x8.fma(t0, x0, s0_0)
+        s0_1 = std.simd.f32x8.fma(t0, x1, s0_1)
+        s0_2 = std.simd.f32x8.fma(t0, x2, s0_2)
+        s0_3 = std.simd.f32x8.fma(t0, x3, s0_3)
+        s0_4 = std.simd.f32x8.fma(t0, x4, s0_4)
+        s0_5 = std.simd.f32x8.fma(t0, x5, s0_5)
+        let t1 = std.simd.f32x8.splat(r1[i])
+        s1_0 = std.simd.f32x8.fma(t1, x0, s1_0)
+        s1_1 = std.simd.f32x8.fma(t1, x1, s1_1)
+        s1_2 = std.simd.f32x8.fma(t1, x2, s1_2)
+        s1_3 = std.simd.f32x8.fma(t1, x3, s1_3)
+        s1_4 = std.simd.f32x8.fma(t1, x4, s1_4)
+        s1_5 = std.simd.f32x8.fma(t1, x5, s1_5)
+    }
+    put(s0_0, s0_1, mut c, c0 + 0 * ldc + 0, more)
+    put(s0_2, s0_3, mut c, c0 + 0 * ldc + 16, more)
+    put(s0_4, s0_5, mut c, c0 + 0 * ldc + 32, more)
+    put(s1_0, s1_1, mut c, c0 + 1 * ldc + 0, more)
+    put(s1_2, s1_3, mut c, c0 + 1 * ldc + 16, more)
+    put(s1_4, s1_5, mut c, c0 + 1 * ldc + 32, more)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn kernel_1x6(k: u64, a: [f32], a0: u64, lda: u64, b: [f32], b0: u64, apart: u64, mut c: [f32], c0: u64, ldc: u64, more: bool) {
+    let z = std.simd.f32x8.splat(0.0)
+    let (s0_0, s0_1, s0_2, s0_3, s0_4, s0_5, s0_6, s0_7, s0_8, s0_9, s0_10, s0_11) = (z, z, z, z, z, z, z, z, z, z, z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 16]
+    let p1 = b[b0 + 1 * apart..b0 + 1 * apart + k * 16]
+    let p2 = b[b0 + 2 * apart..b0 + 2 * apart + k * 16]
+    let p3 = b[b0 + 3 * apart..b0 + 3 * apart + k * 16]
+    let p4 = b[b0 + 4 * apart..b0 + 4 * apart + k * 16]
+    let p5 = b[b0 + 5 * apart..b0 + 5 * apart + k * 16]
+    for i in 0..k {
+        let t0 = std.simd.f32x8.splat(r0[i])
+        s0_0 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p0, i * 16), s0_0)
+        s0_1 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p0, i * 16 + 8), s0_1)
+        s0_2 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p1, i * 16), s0_2)
+        s0_3 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p1, i * 16 + 8), s0_3)
+        s0_4 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p2, i * 16), s0_4)
+        s0_5 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p2, i * 16 + 8), s0_5)
+        s0_6 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p3, i * 16), s0_6)
+        s0_7 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p3, i * 16 + 8), s0_7)
+        s0_8 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p4, i * 16), s0_8)
+        s0_9 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p4, i * 16 + 8), s0_9)
+        s0_10 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p5, i * 16), s0_10)
+        s0_11 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p5, i * 16 + 8), s0_11)
+    }
+    put(s0_0, s0_1, mut c, c0 + 0 * ldc + 0, more)
+    put(s0_2, s0_3, mut c, c0 + 0 * ldc + 16, more)
+    put(s0_4, s0_5, mut c, c0 + 0 * ldc + 32, more)
+    put(s0_6, s0_7, mut c, c0 + 0 * ldc + 48, more)
+    put(s0_8, s0_9, mut c, c0 + 0 * ldc + 64, more)
+    put(s0_10, s0_11, mut c, c0 + 0 * ldc + 80, more)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn kernel_1x1(k: u64, a: [f32], a0: u64, lda: u64, b: [f32], b0: u64, apart: u64, mut c: [f32], c0: u64, ldc: u64, more: bool) {
+    let z = std.simd.f32x8.splat(0.0)
+    let (s0_0, s0_1) = (z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 16]
+    for i in 0..k {
+        let t0 = std.simd.f32x8.splat(r0[i])
+        s0_0 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p0, i * 16), s0_0)
+        s0_1 = std.simd.f32x8.fma(t0, std.simd.f32x8.load_slice(p0, i * 16 + 8), s0_1)
+    }
+    put(s0_0, s0_1, mut c, c0 + 0 * ldc + 0, more)
+}
+
+@inline(always)
+priv fn put(p: simd<f32, 8>, q: simd<f32, 8>, mut c: [f32], at: u64, more: bool) {
+    let (p, q) = if more { (p + std.simd.f32x8.load_slice(c, at), q + std.simd.f32x8.load_slice(c, at + 8)) } else { (p, q) }
+    std.simd.f32x8.store_slice(p, mut c, at)
+    std.simd.f32x8.store_slice(q, mut c, at + 8)
+}
+
+/// Two columns of `a` go together: each number of `a` holds both, 16 bits each. `k` counts such pairs.
+@inline(never)
+@overflow(wrap)
+priv fn small_6x1(k: u64, a: [i32], a0: u64, lda: u64, b: [u8], b0: u64, apart: u64, by: [f32], col: u64, mut c: [f32], c0: u64, ldc: u64) {
+    let z = std.simd.i32x8.splat(0)
+    let (s0_0, s0_1) = (z, z)
+    let (s1_0, s1_1) = (z, z)
+    let (s2_0, s2_1) = (z, z)
+    let (s3_0, s3_1) = (z, z)
+    let (s4_0, s4_1) = (z, z)
+    let (s5_0, s5_1) = (z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let r2 = a[a0 + 2 * lda..a0 + 2 * lda + k]
+    let r3 = a[a0 + 3 * lda..a0 + 3 * lda + k]
+    let r4 = a[a0 + 4 * lda..a0 + 4 * lda + k]
+    let r5 = a[a0 + 5 * lda..a0 + 5 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 32]
+    for i in 0..k {
+        let x0 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32))
+        let x1 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32 + 16))
+        let t0 = pairs(r0[i])
+        s0_0 = s0_0 + std.simd.i16x16.madd(t0, x0)
+        s0_1 = s0_1 + std.simd.i16x16.madd(t0, x1)
+        let t1 = pairs(r1[i])
+        s1_0 = s1_0 + std.simd.i16x16.madd(t1, x0)
+        s1_1 = s1_1 + std.simd.i16x16.madd(t1, x1)
+        let t2 = pairs(r2[i])
+        s2_0 = s2_0 + std.simd.i16x16.madd(t2, x0)
+        s2_1 = s2_1 + std.simd.i16x16.madd(t2, x1)
+        let t3 = pairs(r3[i])
+        s3_0 = s3_0 + std.simd.i16x16.madd(t3, x0)
+        s3_1 = s3_1 + std.simd.i16x16.madd(t3, x1)
+        let t4 = pairs(r4[i])
+        s4_0 = s4_0 + std.simd.i16x16.madd(t4, x0)
+        s4_1 = s4_1 + std.simd.i16x16.madd(t4, x1)
+        let t5 = pairs(r5[i])
+        s5_0 = s5_0 + std.simd.i16x16.madd(t5, x0)
+        s5_1 = s5_1 + std.simd.i16x16.madd(t5, x1)
+    }
+    put_small(s0_0, s0_1, by, col + 0, mut c, c0 + 0 * ldc + 0)
+    put_small(s1_0, s1_1, by, col + 0, mut c, c0 + 1 * ldc + 0)
+    put_small(s2_0, s2_1, by, col + 0, mut c, c0 + 2 * ldc + 0)
+    put_small(s3_0, s3_1, by, col + 0, mut c, c0 + 3 * ldc + 0)
+    put_small(s4_0, s4_1, by, col + 0, mut c, c0 + 4 * ldc + 0)
+    put_small(s5_0, s5_1, by, col + 0, mut c, c0 + 5 * ldc + 0)
+}
+
+/// Two columns of `a` go together: each number of `a` holds both, 16 bits each. `k` counts such pairs.
+@inline(never)
+@overflow(wrap)
+priv fn small_3x2(k: u64, a: [i32], a0: u64, lda: u64, b: [u8], b0: u64, apart: u64, by: [f32], col: u64, mut c: [f32], c0: u64, ldc: u64) {
+    let z = std.simd.i32x8.splat(0)
+    let (s0_0, s0_1, s0_2, s0_3) = (z, z, z, z)
+    let (s1_0, s1_1, s1_2, s1_3) = (z, z, z, z)
+    let (s2_0, s2_1, s2_2, s2_3) = (z, z, z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let r2 = a[a0 + 2 * lda..a0 + 2 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 32]
+    let p1 = b[b0 + 1 * apart..b0 + 1 * apart + k * 32]
+    for i in 0..k {
+        let x0 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32))
+        let x1 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32 + 16))
+        let x2 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p1, i * 32))
+        let x3 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p1, i * 32 + 16))
+        let t0 = pairs(r0[i])
+        s0_0 = s0_0 + std.simd.i16x16.madd(t0, x0)
+        s0_1 = s0_1 + std.simd.i16x16.madd(t0, x1)
+        s0_2 = s0_2 + std.simd.i16x16.madd(t0, x2)
+        s0_3 = s0_3 + std.simd.i16x16.madd(t0, x3)
+        let t1 = pairs(r1[i])
+        s1_0 = s1_0 + std.simd.i16x16.madd(t1, x0)
+        s1_1 = s1_1 + std.simd.i16x16.madd(t1, x1)
+        s1_2 = s1_2 + std.simd.i16x16.madd(t1, x2)
+        s1_3 = s1_3 + std.simd.i16x16.madd(t1, x3)
+        let t2 = pairs(r2[i])
+        s2_0 = s2_0 + std.simd.i16x16.madd(t2, x0)
+        s2_1 = s2_1 + std.simd.i16x16.madd(t2, x1)
+        s2_2 = s2_2 + std.simd.i16x16.madd(t2, x2)
+        s2_3 = s2_3 + std.simd.i16x16.madd(t2, x3)
+    }
+    put_small(s0_0, s0_1, by, col + 0, mut c, c0 + 0 * ldc + 0)
+    put_small(s0_2, s0_3, by, col + 16, mut c, c0 + 0 * ldc + 16)
+    put_small(s1_0, s1_1, by, col + 0, mut c, c0 + 1 * ldc + 0)
+    put_small(s1_2, s1_3, by, col + 16, mut c, c0 + 1 * ldc + 16)
+    put_small(s2_0, s2_1, by, col + 0, mut c, c0 + 2 * ldc + 0)
+    put_small(s2_2, s2_3, by, col + 16, mut c, c0 + 2 * ldc + 16)
+}
+
+/// Two columns of `a` go together: each number of `a` holds both, 16 bits each. `k` counts such pairs.
+@inline(never)
+@overflow(wrap)
+priv fn small_2x3(k: u64, a: [i32], a0: u64, lda: u64, b: [u8], b0: u64, apart: u64, by: [f32], col: u64, mut c: [f32], c0: u64, ldc: u64) {
+    let z = std.simd.i32x8.splat(0)
+    let (s0_0, s0_1, s0_2, s0_3, s0_4, s0_5) = (z, z, z, z, z, z)
+    let (s1_0, s1_1, s1_2, s1_3, s1_4, s1_5) = (z, z, z, z, z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let r1 = a[a0 + 1 * lda..a0 + 1 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 32]
+    let p1 = b[b0 + 1 * apart..b0 + 1 * apart + k * 32]
+    let p2 = b[b0 + 2 * apart..b0 + 2 * apart + k * 32]
+    for i in 0..k {
+        let x0 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32))
+        let x1 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32 + 16))
+        let x2 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p1, i * 32))
+        let x3 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p1, i * 32 + 16))
+        let x4 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p2, i * 32))
+        let x5 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p2, i * 32 + 16))
+        let t0 = pairs(r0[i])
+        s0_0 = s0_0 + std.simd.i16x16.madd(t0, x0)
+        s0_1 = s0_1 + std.simd.i16x16.madd(t0, x1)
+        s0_2 = s0_2 + std.simd.i16x16.madd(t0, x2)
+        s0_3 = s0_3 + std.simd.i16x16.madd(t0, x3)
+        s0_4 = s0_4 + std.simd.i16x16.madd(t0, x4)
+        s0_5 = s0_5 + std.simd.i16x16.madd(t0, x5)
+        let t1 = pairs(r1[i])
+        s1_0 = s1_0 + std.simd.i16x16.madd(t1, x0)
+        s1_1 = s1_1 + std.simd.i16x16.madd(t1, x1)
+        s1_2 = s1_2 + std.simd.i16x16.madd(t1, x2)
+        s1_3 = s1_3 + std.simd.i16x16.madd(t1, x3)
+        s1_4 = s1_4 + std.simd.i16x16.madd(t1, x4)
+        s1_5 = s1_5 + std.simd.i16x16.madd(t1, x5)
+    }
+    put_small(s0_0, s0_1, by, col + 0, mut c, c0 + 0 * ldc + 0)
+    put_small(s0_2, s0_3, by, col + 16, mut c, c0 + 0 * ldc + 16)
+    put_small(s0_4, s0_5, by, col + 32, mut c, c0 + 0 * ldc + 32)
+    put_small(s1_0, s1_1, by, col + 0, mut c, c0 + 1 * ldc + 0)
+    put_small(s1_2, s1_3, by, col + 16, mut c, c0 + 1 * ldc + 16)
+    put_small(s1_4, s1_5, by, col + 32, mut c, c0 + 1 * ldc + 32)
+}
+
+/// Two columns of `a` go together: each number of `a` holds both, 16 bits each. `k` counts such pairs.
+@inline(never)
+@overflow(wrap)
+priv fn small_1x6(k: u64, a: [i32], a0: u64, lda: u64, b: [u8], b0: u64, apart: u64, by: [f32], col: u64, mut c: [f32], c0: u64, ldc: u64) {
+    let z = std.simd.i32x8.splat(0)
+    let (s0_0, s0_1, s0_2, s0_3, s0_4, s0_5, s0_6, s0_7, s0_8, s0_9, s0_10, s0_11) = (z, z, z, z, z, z, z, z, z, z, z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 32]
+    let p1 = b[b0 + 1 * apart..b0 + 1 * apart + k * 32]
+    let p2 = b[b0 + 2 * apart..b0 + 2 * apart + k * 32]
+    let p3 = b[b0 + 3 * apart..b0 + 3 * apart + k * 32]
+    let p4 = b[b0 + 4 * apart..b0 + 4 * apart + k * 32]
+    let p5 = b[b0 + 5 * apart..b0 + 5 * apart + k * 32]
+    for i in 0..k {
+        let x0 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32))
+        let x1 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32 + 16))
+        let x2 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p1, i * 32))
+        let x3 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p1, i * 32 + 16))
+        let x4 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p2, i * 32))
+        let x5 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p2, i * 32 + 16))
+        let x6 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p3, i * 32))
+        let x7 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p3, i * 32 + 16))
+        let x8 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p4, i * 32))
+        let x9 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p4, i * 32 + 16))
+        let x10 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p5, i * 32))
+        let x11 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p5, i * 32 + 16))
+        let t0 = pairs(r0[i])
+        s0_0 = s0_0 + std.simd.i16x16.madd(t0, x0)
+        s0_1 = s0_1 + std.simd.i16x16.madd(t0, x1)
+        s0_2 = s0_2 + std.simd.i16x16.madd(t0, x2)
+        s0_3 = s0_3 + std.simd.i16x16.madd(t0, x3)
+        s0_4 = s0_4 + std.simd.i16x16.madd(t0, x4)
+        s0_5 = s0_5 + std.simd.i16x16.madd(t0, x5)
+        s0_6 = s0_6 + std.simd.i16x16.madd(t0, x6)
+        s0_7 = s0_7 + std.simd.i16x16.madd(t0, x7)
+        s0_8 = s0_8 + std.simd.i16x16.madd(t0, x8)
+        s0_9 = s0_9 + std.simd.i16x16.madd(t0, x9)
+        s0_10 = s0_10 + std.simd.i16x16.madd(t0, x10)
+        s0_11 = s0_11 + std.simd.i16x16.madd(t0, x11)
+    }
+    put_small(s0_0, s0_1, by, col + 0, mut c, c0 + 0 * ldc + 0)
+    put_small(s0_2, s0_3, by, col + 16, mut c, c0 + 0 * ldc + 16)
+    put_small(s0_4, s0_5, by, col + 32, mut c, c0 + 0 * ldc + 32)
+    put_small(s0_6, s0_7, by, col + 48, mut c, c0 + 0 * ldc + 48)
+    put_small(s0_8, s0_9, by, col + 64, mut c, c0 + 0 * ldc + 64)
+    put_small(s0_10, s0_11, by, col + 80, mut c, c0 + 0 * ldc + 80)
+}
+
+/// Two columns of `a` go together: each number of `a` holds both, 16 bits each. `k` counts such pairs.
+@inline(never)
+@overflow(wrap)
+priv fn small_1x1(k: u64, a: [i32], a0: u64, lda: u64, b: [u8], b0: u64, apart: u64, by: [f32], col: u64, mut c: [f32], c0: u64, ldc: u64) {
+    let z = std.simd.i32x8.splat(0)
+    let (s0_0, s0_1) = (z, z)
+    let r0 = a[a0 + 0 * lda..a0 + 0 * lda + k]
+    let p0 = b[b0 + 0 * apart..b0 + 0 * apart + k * 32]
+    for i in 0..k {
+        let x0 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32))
+        let x1 = std.simd.i16x16.widen_i8(std.simd.i8x16.load(p0, i * 32 + 16))
+        let t0 = pairs(r0[i])
+        s0_0 = s0_0 + std.simd.i16x16.madd(t0, x0)
+        s0_1 = s0_1 + std.simd.i16x16.madd(t0, x1)
+    }
+    put_small(s0_0, s0_1, by, col + 0, mut c, c0 + 0 * ldc + 0)
+}
+
+@inline(always)
+priv fn pairs(x: i32) -> simd<i16, 16> {
+    let room: [u8; 32] = std.simd.u8x32.to_array(std.simd.u8x32.splat(0))
+    std.simd.i32x8.store(std.simd.i32x8.splat(x), mut room, 0)
+    std.simd.i16x16.load(room, 0)
+}
+
+/// The sums times the factor of their column.
+@inline(always)
+priv fn put_small(p: simd<i32, 8>, q: simd<i32, 8>, by: [f32], col: u64, mut c: [f32], at: u64) {
+    std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(p) * std.simd.f32x8.load_slice(by, col), mut c, at)
+    std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(q) * std.simd.f32x8.load_slice(by, col + 8), mut c, at + 8)
+}

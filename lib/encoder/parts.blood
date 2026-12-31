@@ -1,0 +1,191 @@
+/// The parts of a model, as they lie in memory.
+namespace encoder
+
+/// A product with a matrix of the model, plus `bias` when that is not empty.
+pub struct Dense { priv w: Weight, priv bias: Vec<f32> }
+
+pub enum Weight {
+    Float { p: tensor.Panels }
+    /// Numbers of 8 bits. What it is multiplied with becomes 8 bits too, with one scale for the whole text.
+    Small { p: tensor.SmallPanels }
+}
+
+pub fn Weight.bytes(w: Weight) -> u64 { match w { .Float { p } => p.bytes(), .Small { p } => p.bytes() } }
+pub fn Weight.rows(w: Weight) -> u64 { match w { .Float { p } => p.rows, .Small { p } => p.rows } }
+pub fn Weight.cols(w: Weight) -> u64 { match w { .Float { p } => p.cols, .Small { p } => p.cols } }
+
+/// Columns `first`..`last` of x * w.
+pub fn Weight.columns(w: Weight, x: [f32], s: tensor.Scale, first: u64, last: u64) -> Vec<f32> needs { tensor.Quick } {
+    match w { .Float { p } => tensor.product_columns(x, p, first, last), .Small { p } => tensor.small_columns(x, s, p, first, last) }
+}
+
+/// The scale that a product with `w` needs for the text `x`.
+pub fn Weight.scale(w: Weight, x: [f32]) -> tensor.Scale { if w is .Small { .. } { tensor.scale_of(x) } else { tensor.Scale { factor: 1.0, zero: 0.0 } } }
+
+/// A layer norm. Without weights it does nothing.
+pub struct Norm { priv weight: Vec<f32>, priv bias: Vec<f32> }
+
+@derive(Copy, Eq)
+pub enum Curve {
+    Gelu
+    /// With tanh in place of erf.
+    FastGelu
+    /// The first half of the numbers through gelu, times the second half.
+    GatedFirst
+    /// The second half of the numbers through gelu, times the first half.
+    GatedLast
+}
+
+pub struct Layer {
+    /// Before the attention; only with `Plan.norm_first`, and not in every model.
+    priv before: Norm
+    /// Makes queries, keys and values, in that order.
+    priv qkv: Dense
+    priv out: Dense
+    /// With `norm_first` before the wide part, else after the attention.
+    priv middle: Norm
+    priv up: Dense
+    priv down: Dense
+    /// After the wide part; not with `norm_first`.
+    priv after: Norm
+    /// Each token sees only those at most `Plan.near` away.
+    priv near: bool
+    /// With `Plan.distances`, for each head: what a query makes of each distance, and what a key makes of it.
+    priv far_keys: Vec<tensor.Panels> = []
+    priv far_queries: Vec<tensor.Panels> = []
+}
+
+/// cos and sin of the angle of each position, `half` numbers a position.
+pub struct Turns { priv cos: Vec<f32>, priv sin: Vec<f32>, priv half: u64 }
+
+/// What kind of model it is.
+@derive(Copy)
+pub struct Plan {
+    pub layers: u64
+    pub wide: u64
+    pub heads: u64
+    /// The width between `up` and `down`, before a gate halves it.
+    pub inner: u64
+    pub norm_first: bool
+    pub curve: Curve
+    /// The small number in the layer norm.
+    pub tiny: f32
+    /// 0: every token sees all others in every layer.
+    pub near: u64 = 0
+    /// The most tokens.
+    pub longest: u64
+    /// DeBERTa: how much a token sees of another depends also on how far it is.
+    pub distances: bool = false
+}
+
+/// So many different distances there are.
+const DISTANCES: u64 = 512
+
+/// The number of the distance `n` (from -longest to longest) at the place n + longest. Up to 128 each has its own; those
+/// further away share a number with more and more others.
+pub fn distances_of(longest: u64) -> Vec<u32> {
+    let all: Vec<u32> = Vec.with_capacity(longest * 2 + 1)
+    for i in 0..longest * 2 + 1 {
+        let n = i.to_i64() - longest.to_i64()
+        let far = if n < 0 { -n } else { n }
+        let step = if far <= 128 { far } else { 128 + std.f32.ceil(std.f64.ln(far.to_f64() / 128.0).to_f32() / 1.3843393 * 127.0).to_i64() }
+        all.push(std.num.clamp(256 + (if n < 0 { -step } else { step }), 0, DISTANCES.to_i64() - 1).to_u32())
+    }
+    all
+}
+
+/// What the queries are multiplied with before the softmax.
+pub fn Plan.calm(p: Plan) -> f32 {
+    let size = (p.wide / p.heads).to_f32()
+    1.0 / std.f32.sqrt(if p.distances { size * 3.0 } else { size })
+}
+
+/// Where a table of words is in the file, and how its numbers are written.
+pub enum Words {
+    Float { at: u64 }
+    Half { at: u64 }
+    /// i8, and one factor for each row.
+    Rows { at: u64, factors: Vec<f32> }
+    /// u8: (number - zero) * factor
+    Bytes { at: u64, factor: f32, zero: f32 }
+}
+
+pub fn Turns.of(longest: u64, half: u64, base: f64) -> Turns {
+    let t = Turns { cos: Vec.with_capacity(longest * half), sin: Vec.with_capacity(longest * half), half }
+    let speed: Vec<f64> = [(1.0 / std.f64.pow(base, i.to_f64() / half.to_f64())).to_f32().to_f64() for i in 0..half]
+    for p in 0..longest {
+        for f in speed {
+            // The models multiply in f32.
+            let angle = (p.to_f32() * f.to_f32()).to_f64()
+            t.cos.push(std.f64.cos(angle).to_f32())
+            t.sin.push(std.f64.sin(angle).to_f32())
+        }
+    }
+    t
+}
+
+/// Turns the numbers of one token in one head, and multiplies them with `by`.
+@inline(always)
+@overflow(wrap)
+pub fn Turns.turn(t: Turns, mut x: [f32], at: u64, position: u64, by: f32) {
+    let h = t.half
+    let p = position * h
+    let i: u64 = 0
+    let f = std.simd.f32x8.splat(by)
+    while i + 8 <= h {
+        let (c, s) = (std.simd.f32x8.load_slice(t.cos, p + i) * f, std.simd.f32x8.load_slice(t.sin, p + i) * f)
+        let (a, b) = (std.simd.f32x8.load_slice(x, at + i), std.simd.f32x8.load_slice(x, at + h + i))
+        std.simd.f32x8.store_slice(a * c - b * s, mut x, at + i)
+        std.simd.f32x8.store_slice(b * c + a * s, mut x, at + h + i)
+        i += 8
+    }
+    while i < h {
+        let (a, b, c, s) = (x[at + i], x[at + h + i], t.cos[p + i] * by, t.sin[p + i] * by)
+        x[at + i] = a * c - b * s
+        x[at + h + i] = b * c + a * s
+        i += 1
+    }
+}
+
+pub fn Norm.none() -> Norm { Norm { weight: [], bias: [] } }
+
+/// Every row of `x`.
+pub fn Norm.rows(n: Norm, mut x: [f32], tiny: f32) {
+    let w = n.weight.len()
+    if w == 0 { return () }
+    for i in 0..x.len() / w { tensor.layer_norm(mut x[i * w..(i + 1) * w], n.weight, n.bias, tiny) }
+}
+
+/// y = x * w + bias, for every row of `x`.
+pub fn Dense.rows(d: Dense, x: [f32], mut y: [f32]) needs { tensor.Quick } { d.rows_scaled(x, d.w.scale(x), mut y) }
+
+/// The same for some rows of a text that has the scale `s`.
+pub fn Dense.rows_scaled(d: Dense, x: [f32], s: tensor.Scale, mut y: [f32]) needs { tensor.Quick } {
+    match d.w {
+        .Float { p } => tensor.product(x, p, mut y),
+        .Small { p } => tensor.copy(tensor.small_columns(x, s, p, 0, p.cols), mut y),
+    }
+    let w = d.bias.len()
+    if w == 0 { return () }
+    for i in 0..y.len() / w { tensor.add(mut y[i * w..(i + 1) * w], d.bias) }
+}
+
+/// The same as `rows`, on all threads, for so few rows that each thread takes some columns of all of them.
+pub fn Dense.rows_spread(d: Dense, x: [f32], mut y: [f32]) needs { std.tasks.Tasks, tensor.Quick } {
+    let (rows, cols) = (x.len() / d.w.rows(), d.w.cols())
+    let s = d.w.scale(x)
+    let threads = std.tasks.Tasks.width()
+    let each = (cols + threads * 16 - 1) / (threads * 16) * 16
+    let parts: Vec<Vec<f32>> = [[] for _ in 0..(cols + each - 1) / each]
+    std.tasks.par_for_chunks_mut(mut parts, 1) { i, mut one =>
+        let first = i * each
+        let last = std.num.min(cols, first + each)
+        one[0] = d.w.columns(x, s, first, last)
+    }
+    for i in 0..parts.len() {
+        let w = parts[i].len() / rows
+        for r in 0..rows { tensor.copy(parts[i][r * w..(r + 1) * w], mut y[r * cols + i * each..r * cols + i * each + w]) }
+    }
+    if d.bias.is_empty() { return () }
+    for r in 0..rows { tensor.add(mut y[r * cols..(r + 1) * cols], d.bias) }
+}

@@ -1,0 +1,29 @@
+/// The engine as the rest of the service sees it. Another one, that does not run the models in this process, can stand
+/// behind it: it only has to give the same answers.
+namespace engine
+
+pub shareable service Engine {
+    /// The vectors of texts by the embedder of quality level 1 to 6.
+    fn embed(level: u64, texts: Vec<str>) -> Vectors fails { Trouble }
+    fn embed_long(texts: Vec<str>, most: u64, mean: bool) -> Vec<Vec<f32>> fails { Trouble }
+    fn rerank(question: str, passages: Vec<str>) -> Vec<f32> fails { Trouble }
+    /// `which` is NAMES or PRIVATE.
+    fn find(which: u64, text: str) -> Vec<Span> fails { Trouble }
+    fn models() -> Vec<Model>
+    fn states() -> Vec<State>
+    fn progress() -> Progress
+    /// The folder with the files.
+    fn root() -> str
+}
+
+/// The models of this library, in this process.
+pub layer Engine.Here(all: Models): Engine needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, tensor.Quick } {
+    fn embed(level: u64, texts: Vec<str>) -> Vectors fails { Trouble } { all.embed(level, texts)? }
+    fn embed_long(texts: Vec<str>, most: u64, mean: bool) -> Vec<Vec<f32>> fails { Trouble } { all.embed_long(texts, most, mean)? }
+    fn rerank(question: str, passages: Vec<str>) -> Vec<f32> fails { Trouble } { all.rerank(question, passages)? }
+    fn find(which: u64, text: str) -> Vec<Span> fails { Trouble } { all.find(which, text)? }
+    fn models() -> Vec<Model> { all.all.clone() }
+    fn states() -> Vec<State> { all.states() }
+    fn progress() -> Progress { all.progress() }
+    fn root() -> str { all.root.clone() }
+}

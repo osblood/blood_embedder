@@ -1,0 +1,232 @@
+/// Takes the weights out of a model file.
+namespace encoder
+
+/// The models that we know, by the way their file is written.
+@derive(Copy, Eq)
+pub enum Family {
+    /// BERT with separate queries, keys and values, in f32.
+    Bert
+    /// The same, made smaller by ONNX Runtime: f16, and with the fast gelu.
+    BertHalf
+    /// ModernBERT with a table of words in i8 (bekko).
+    ModernSmall
+    /// ModernBERT in f32.
+    Modern
+    /// gte in 8 bits.
+    GteSmall
+    /// DeBERTa v3 in f32.
+    Deberta
+}
+
+/// Reads the file at `path`. `heads` are the widths of what comes after the layers.
+pub fn open(path: str, family: Family, plan: Plan, heads: [u64]) -> Encoder needs { std.sys.Fs, tensor.Quick } fails { onnx_file.Wrong } {
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail onnx_file.Wrong { what: "$path cannot be opened: $kind" } }
+    let read = try parts(file.view_of(), family, plan, heads)
+    std.ReadMap.close(move file) ?? ()
+    match move read {
+        .Ok(p) => {
+            let Parts { words, kind, places, turns, near_turns, first_norm, layers, last_norm, heads } = move p
+            Encoder { plan, words, kind, places, turns, near_turns, distances: if plan.distances { distances_of(plan.longest) } else { [] }, first_norm, layers, last_norm, heads }
+        },
+        .Err(e) => fail e,
+    }
+}
+
+priv struct Parts { words: Words, kind: Vec<f32>, places: Vec<f32>, turns: Turns, near_turns: Turns, first_norm: Norm, layers: Vec<Layer>, last_norm: Norm, heads: Vec<Dense> }
+
+/// A walk through the weights of one file.
+priv struct Source { graph: onnx_file.Graph, walk: onnx_file.Walk }
+
+priv fn Source.floats(mut s: Source, file: [u8], dims: [u64]) -> Vec<f32> fails { onnx_file.Wrong } {
+    let t = s.walk.next(s.graph, dims)?
+    match t.kind {
+        .Float => tensor.floats(t.bytes(file)),
+        .Half => tensor.halves(t.bytes(file)),
+        _ => fail onnx_file.Wrong { what: "the weight ${t.name} is not f32 or f16" },
+    }
+}
+
+priv fn Source.dense(mut s: Source, file: [u8], rows: u64, cols: u64, bias: bool) -> Dense fails { onnx_file.Wrong } {
+    let w = Weight.Float { p: tensor.Panels.of(s.floats(file, [rows, cols])?, rows, cols) }
+    Dense { w, bias: if bias { s.floats(file, [cols])? } else { [] } }
+}
+
+priv fn Source.norm(mut s: Source, file: [u8], d: u64, bias: bool) -> Norm fails { onnx_file.Wrong } {
+    let weight = s.floats(file, [d])?
+    let b: Vec<f32> = if bias { s.floats(file, [d])? } else { [] }
+    if !b.any({ x => x != 0.0 }) { b.clear() }
+    Norm { weight, bias: b }
+}
+
+/// Three matrices of d x d with their biases become one of d x 3d.
+priv fn Source.three(mut s: Source, file: [u8], d: u64) -> Dense fails { onnx_file.Wrong } {
+    let all: Vec<f32> = Vec.filled(d * d * 3, 0.0)
+    let bias: Vec<f32> = []
+    for k in 0..3 {
+        let one = s.floats(file, [d, d])?
+        for r in 0..d { tensor.copy(one[r * d..(r + 1) * d], mut all[r * d * 3 + k * d..r * d * 3 + (k + 1) * d]) }
+        for b in s.floats(file, [d])? { bias.push(b) }
+    }
+    Dense { w: .Float { p: tensor.Panels.of(all, d, d * 3) }, bias }
+}
+
+priv fn Source.words(mut s: Source, words: u64, d: u64) -> Words fails { onnx_file.Wrong } {
+    let t = s.walk.next(s.graph, [words, d])?
+    match t.kind {
+        .Float => .Float { at: t.start },
+        .Half => .Half { at: t.start },
+        _ => fail onnx_file.Wrong { what: "the table of words ${t.name} is not f32 or f16" },
+    }
+}
+
+/// The file of DeBERTa names the matrices of queries and keys of all layers once more before all else. Answers the number of words.
+priv fn Source.skip_copies(mut s: Source, layers: u64, d: u64) -> u64 fails { onnx_file.Wrong } {
+    for _ in 0..layers * 2 { let _ = s.walk.next(s.graph, [d, d])? }
+    let Some(t) = s.graph.find("deberta.embeddings.word_embeddings.weight") else { fail onnx_file.Wrong { what: "the model file has no table of words" } }
+    s.graph.tensors[t].dims[0]
+}
+
+/// For each head the part of `rows` (`DISTANCES` rows of 3d numbers) that begins at `at`, turned for the product.
+priv fn by_head(rows: [f32], at: u64, d: u64, heads: u64) -> Vec<tensor.Panels> {
+    let size = d / heads
+    let all: Vec<tensor.Panels> = []
+    for h in 0..heads {
+        let p = tensor.Panels.empty()
+        p.fill_turned(rows, at + h * size, d * 3, size, DISTANCES)
+        all.push(move p)
+    }
+    all
+}
+
+/// A matrix of i8 with a factor for each column.
+priv fn Source.small(mut s: Source, file: [u8], rows: u64, cols: u64, bias: bool) -> Dense fails { onnx_file.Wrong } {
+    let t = s.walk.next(s.graph, [rows, cols])?
+    if !(t.kind is .Int8) { fail onnx_file.Wrong { what: "the weight ${t.name} is not i8" } }
+    let factors = s.graph.numbers(file, t.name.replace("_quantized", "_scale"))?
+    if cols > 1 { let _ = s.walk.next(s.graph, [cols])? }
+    let w = Weight.Small { p: tensor.SmallPanels.of(t.bytes(file), factors, rows, cols, tensor.has_quick()) }
+    Dense { w, bias: if !bias { [] } else if cols > 1 { s.floats(file, [cols])? } else { s.graph.numbers(file, t.name.replace("weight_quantized", "bias"))? } }
+}
+
+/// The table of the angles in the file: only its first half, since the second is the same.
+priv fn turns_of(g: onnx_file.Graph, file: [u8], longest: u64, half: u64) -> Turns fails { onnx_file.Wrong } {
+    let t = Turns { cos: [], sin: [], half }
+    for x in g.tensors {
+        if x.dims.len() != 2 || x.dims[1] != half * 2 || x.dims[0] < longest || !(x.kind is .Float) { continue }
+        let all = tensor.floats(x.bytes(file)[0..longest * half * 8])
+        let own: Vec<f32> = Vec.with_capacity(longest * half)
+        for p in 0..longest { for i in 0..half { own.push(all[p * half * 2 + i]) } }
+        if own[0] == 1.0 { t.cos = move own } else { t.sin = move own }
+    }
+    if t.cos.is_empty() || t.sin.is_empty() { fail onnx_file.Wrong { what: "the model file has no table of angles" } }
+    t
+}
+
+priv fn no_turns() -> Turns { Turns { cos: [], sin: [], half: 0 } }
+
+priv fn parts(file: [u8], family: Family, plan: Plan, heads: [u64]) -> Parts needs { tensor.Quick } fails { onnx_file.Wrong } {
+    let d = plan.wide
+    let s = Source { graph: onnx_file.read(file)?, walk: onnx_file.Walk.new() }
+    let words = if family is .Deberta { s.skip_copies(plan.layers, d)? } else { s.graph.table_rows(d)? }
+    let p = Parts { words: .Float { at: 0 }, kind: [], places: [], turns: no_turns(), near_turns: no_turns(), first_norm: Norm.none(), layers: [], last_norm: Norm.none(), heads: [] }
+    match family {
+        .Bert | .BertHalf => {
+            p.words = s.words(words, d)?
+            p.kind = s.floats(file, [2, d])?[0..d].to_vec()
+            p.places = s.floats(file, [512, d])?
+            p.first_norm = s.norm(file, d, true)?
+            for _ in 0..plan.layers {
+                let none = Norm.none()
+                if family is .Bert {
+                    let qkv = s.three(file, d)?
+                    let out = s.dense(file, d, d, true)?
+                    let middle = s.norm(file, d, true)?
+                    let up = s.dense(file, d, plan.inner, true)?
+                    let down = s.dense(file, plan.inner, d, true)?
+                    p.layers.push(Layer { before: none, qkv, out, middle, up, down, after: s.norm(file, d, true)?, near: false })
+                } else {
+                    // Here the bias of a product comes after the layer norm that it goes in with.
+                    let qkv = s.dense(file, d, d * 3, true)?
+                    let out = s.dense(file, d, d, false)?
+                    let middle = s.norm(file, d, true)?
+                    out.bias = s.floats(file, [d])?
+                    let up = s.dense(file, d, plan.inner, true)?
+                    let down = s.dense(file, plan.inner, d, false)?
+                    let after = s.norm(file, d, true)?
+                    down.bias = s.floats(file, [d])?
+                    p.layers.push(Layer { before: none, qkv, out, middle, up, down, after, near: false })
+                }
+            }
+        },
+        .ModernSmall | .Modern => {
+            let half = d / plan.heads / 2
+            // This one has biases in the file that are all 0.
+            let small = family is .ModernSmall
+            p.turns = Turns.of(plan.longest, half, 160000.0)
+            if small {
+                let at = s.walk.next(s.graph, [words, d])?.start
+                p.words = .Rows { at, factors: s.floats(file, [words, 1])? }
+                p.near_turns = p.turns.clone()
+            } else {
+                p.words = s.words(words, d)?
+                p.near_turns = Turns.of(plan.longest, half, 10000.0)
+            }
+            p.first_norm = s.norm(file, d, small)?
+            for l in 0..plan.layers {
+                let before = if l == 0 { Norm.none() } else { s.norm(file, d, small)? }
+                let qkv = s.dense(file, d, d * 3, false)?
+                let out = s.dense(file, d, d, false)?
+                let middle = s.norm(file, d, small)?
+                let up = s.dense(file, d, plan.inner, false)?
+                let down = s.dense(file, plan.inner / 2, d, false)?
+                p.layers.push(Layer { before, qkv, out, middle, up, down, after: Norm.none(), near: plan.near > 0 && l % 3 != 0 })
+            }
+            p.last_norm = s.norm(file, d, small)?
+        },
+        .GteSmall => {
+            p.turns = turns_of(s.graph, file, plan.longest, d / plan.heads / 2)?
+            let t = s.walk.next(s.graph, [words, d])?
+            let (factor, zero) = s.graph.scale_of(file, t.name)?
+            p.words = .Bytes { at: t.start, factor, zero }
+            let t = s.walk.next(s.graph, [1, d])?
+            let (factor, zero) = s.graph.scale_of(file, t.name)?
+            p.kind = [(b.to_f32() - zero) * factor for b in t.bytes(file)]
+            p.first_norm = s.norm(file, d, true)?
+            for _ in 0..plan.layers {
+                let qkv = s.small(file, d, d * 3, true)?
+                let out = s.small(file, d, d, true)?
+                let middle = s.norm(file, d, true)?
+                let up = s.small(file, d, plan.inner, false)?
+                let down = s.small(file, plan.inner / 2, d, true)?
+                p.layers.push(Layer { before: Norm.none(), qkv, out, middle, up, down, after: s.norm(file, d, true)?, near: false })
+            }
+        },
+        .Deberta => {
+            p.words = s.words(words, d)?
+            p.first_norm = s.norm(file, d, true)?
+            let far = s.floats(file, [DISTANCES, d])?
+            let _ = s.walk.next(s.graph, [DISTANCES, d])?
+            s.norm(file, d, true)?.rows(mut far, plan.tiny)
+            for _ in 0..plan.layers {
+                let qkv = s.three(file, d)?
+                // The distances go through the same matrices as the words.
+                let rows: Vec<f32> = Vec.filled(DISTANCES * d * 3, 0.0)
+                qkv.rows(far, mut rows)
+                for _ in 0..2 { let _ = s.walk.next(s.graph, [d])? }
+                let out = s.dense(file, d, d, true)?
+                let middle = s.norm(file, d, true)?
+                let up = s.dense(file, d, plan.inner, true)?
+                let down = s.dense(file, plan.inner, d, true)?
+                let after = s.norm(file, d, true)?
+                p.layers.push(Layer { before: Norm.none(), qkv, out, middle, up, down, after, near: false, far_keys: by_head(rows, d, d, plan.heads), far_queries: by_head(rows, 0, d, plan.heads) })
+            }
+        },
+    }
+    let from_ = d
+    for h in heads {
+        p.heads.push(if family is .GteSmall { s.small(file, from_, h, true)? } else { s.dense(file, from_, h, true)? })
+        from_ = h
+    }
+    if !s.walk.done(s.graph) { fail onnx_file.Wrong { what: "the model file has more weights than this model" } }
+    p
+}

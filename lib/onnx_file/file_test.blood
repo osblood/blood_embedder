@@ -1,0 +1,57 @@
+namespace onnx_file
+
+/// A field with bytes, as protobuf writes it. Only for less than 128 bytes.
+priv fn field(n: u64, inside: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [(n * 8 + 2).to_u8(), inside.len().to_u8()]
+    for b in inside { out.push(b) }
+    out
+}
+
+priv fn number(n: u64, value: u8) -> Vec<u8> { [(n * 8).to_u8(), value] }
+
+priv fn both(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { for b in p { out.push(b) } }
+    out
+}
+
+priv fn letters(s: str) -> Vec<u8> { let b: [u8] = s; b.to_vec() }
+
+/// A graph with a weight `w` of 2 x 2, that the node MatMul uses.
+priv fn small() -> Vec<u8> {
+    let node = both([field(1, letters("x")), field(1, letters("w")), field(2, letters("y")), field(4, letters("MatMul"))])
+    let raw: Vec<u8> = [0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 128, 64]
+    let weight = both([number(1, 2), number(1, 2), number(2, 1), field(8, letters("w")), field(9, raw)])
+    field(7, both([field(1, node), field(5, weight)]))
+}
+
+test "the weights of a model file" {
+    let file = small()
+    let g = read(file)?
+    let ops: Vec<str> = ["MatMul"]
+    assert g.ops == ops
+    let want: Vec<f32> = [1.0, 2.0, 3.0, 4.0]
+    assert (try g.numbers(file, "w")) is .Ok(got) && got == want
+    assert (try g.numbers(file, "v")) is .Err(_)
+    let w = Walk.new()
+    assert !w.done(g)
+    assert w.next(g, [2, 2])?.name == "w"
+    assert w.done(g)
+
+    assert shape_refused(g)
+}
+
+test "a damaged file is refused, or read, but never stops the program" {
+    let file = small()
+    for n in 0..file.len() { assert (try read(file[0..n])) is .Err(_) }
+    for i in 0..file.len() { for bit in 0..8 {
+        let bad = file.clone()
+        bad[i] = bad[i] ^ (1u8 << bit.to_u8())
+        let _ = try read(bad)
+    } }
+}
+
+priv fn shape_refused(g: Graph) -> bool {
+    let w = Walk.new()
+    try { w.next(g, [2, 3])?.name == "" } catch { Wrong { what } => what.contains("[2, 2], not [2, 3]") }
+}

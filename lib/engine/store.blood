@@ -1,0 +1,253 @@
+/// Which models are in memory. One is opened when it is first asked for, and closed when nobody asked for it in a while.
+/// Who works with a model holds a share of it, so that it does not close under them.
+namespace engine
+
+/// Why there is no answer.
+pub enum Trouble {
+    /// The file of the model is not there yet.
+    Missing
+    /// The file is there, and the model could not be read from it.
+    Unread
+    /// The question breaks a limit.
+    Invalid { text: str }
+}
+
+/// The two files that a call reads in while it runs, mapped: the table of words and the vocabulary.
+linear struct Reader { file: std.ReadMap, words: tokens.Tokens }
+
+fn Reader.close(move r: Reader) {
+    let Reader { file, words } = move r
+    std.ReadMap.close(move file) ?? ()
+    tokens.Tokens.close(move words)
+}
+
+/// A model in memory: its weights, which all calls use at the same time, and for a model that names things its labels.
+/// A mapped file cannot be shared by calls, so each has a reader of its own; those that are free wait in `readers`. They
+/// show the same memory, so a second one costs nothing.
+struct Loaded { net: encoder.Encoder, labels: Vec<str>, readers: std.sync.Mutex<Vec<Reader>> }
+
+fn Loaded.close(move l: Loaded) {
+    let Loaded { readers, .. } = move l
+    let all = std.sync.Mutex.into_inner(move readers)
+    for r in move all { Reader.close(move r) }
+}
+
+/// `failed`: what the files were when they could not be read. They are not tried again until they change.
+priv linear struct Slot { open: Vec<std.sync.Shared<Loaded>>, used: u64, calls: u64, loads: u64, failed: str }
+
+pub struct Models {
+    pub root: str
+    pub all: Vec<Model>
+    priv slots: Vec<std.sync.Mutex<Slot>>
+    priv progress: std.sync.Mutex<Progress>
+}
+
+/// How one model is.
+pub struct State { pub label: str, pub loaded: bool, pub available: bool, pub calls: u64, pub loads: u64, pub idle_secs: u64 }
+
+pub fn Models.new(root: str) -> Models {
+    let all = all_models()
+    let slots: Vec<std.sync.Mutex<Slot>> = std.Vec.new_linear()
+    for _ in 0..all.len() { slots.push_linear(std.sync.Mutex.new(Slot { open: std.Vec.new_linear(), used: 0, calls: 0, loads: 0, failed: "" })) }
+    Models { root: root.clone(), all, slots: move slots, progress: std.sync.Mutex.new(Progress {}) }
+}
+
+pub fn Models.close(move a: Models) {
+    let Models { slots, progress, .. } = move a
+    let _ = std.sync.Mutex.into_inner(move progress)
+    for m in move slots {
+        let Slot { open, .. } = std.sync.Mutex.into_inner(move m)
+        for s in move open { give_back(move s) }
+    }
+}
+
+priv fn give_back(move s: std.sync.Shared<Loaded>) { std.sync.Shared.release_with(move s, { move l => Loaded.close(move l) }) }
+
+priv fn Models.needs(a: Models, i: u64) -> Vec<str> {
+    let m = a.all[i]
+    let at = "${a.root}/${m.folder}"
+    let files = ["$at/${m.file}", "$at/tokenizer.json"]
+    if m.id == "bert-base-ner" || m.id == "deberta-ai4privacy" { files.push("$at/config.json") }
+    files
+}
+
+/// The files of model `i` are on the disk.
+pub fn Models.available(a: Models, i: u64) -> bool needs { std.sys.Fs } {
+    for f in a.needs(i) { if !(std.sys.Fs.exists(f) ?? false) { return false } }
+    true
+}
+
+/// Size and time of the files, to see whether they changed.
+priv fn Models.stamp(a: Models, i: u64) -> str needs { std.sys.Fs } {
+    let s = ""
+    for f in a.needs(i) { if (try std.sys.Fs.stat(f)) is .Ok(x) { s = "$s${x.len} ${x.modified.ns};" } }
+    s
+}
+
+/// The vocabulary, from its flat file. That is made once from the tokenizer.json, and named after its sha256.
+priv fn Models.words(a: Models, folder: str) -> tokens.Tokens needs { std.sys.Fs } fails { onnx_file.Wrong } {
+    let sha = ""
+    for p in pins() { if p.folder == folder && p.name == "tokenizer.json" { sha = p.sha256[0..12].clone() } }
+    let json = "${a.root}/$folder/tokenizer.json"
+    let path = "${a.root}/$folder/words-$sha.table"
+    let ready: Option<tokens.Tokens> = try { tokens.open(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?)? }
+    match move ready {
+        .Some(t) => return move t,
+        .None => (),
+    }
+    try {
+        std.sys.Fs.write_atomic(path, tokens.make(std.sys.Fs.read(json)?)?)?
+        tokens.open(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?)?
+    } catch {
+        tokens.Wrong { what } => fail onnx_file.Wrong { what: "$json: $what" },
+        std.sys.IoError { kind, .. } => fail onnx_file.Wrong { what: "$json: $kind" },
+    }
+}
+
+/// The names of the labels, by their number.
+priv fn labels_of(path: str) -> Vec<str> needs { std.sys.Fs } fails { onnx_file.Wrong } {
+    try {
+        let json = std.sys.Fs.read(path)?
+        let list = std.json.Cursor.new(json).field("id2label")?
+        let out: Vec<str> = []
+        while list.next_field()? is .Some(f) {
+            let i = std.num.parse_u64(std.json.key_str(f.key_raw)?)?
+            while out.len() <= i { out.push("O") }
+            out[i] = f.value.as_str()?
+        }
+        out
+    } catch { _ => fail onnx_file.Wrong { what: "$path cannot be read" } }
+}
+
+priv fn Models.load(a: Models, i: u64) -> Loaded needs { std.sys.Fs, tensor.Quick } fails { onnx_file.Wrong } {
+    let m = a.all[i]
+    let labels: Vec<str> = if i == NAMES || i == PRIVATE { labels_of("${a.root}/${m.folder}/config.json")? } else { [] }
+    let net = encoder.open("${a.root}/${m.folder}/${m.file}", m.family, m.plan, m.heads)?
+    let first = a.reader(i)?
+    let readers: Vec<Reader> = std.Vec.new_linear()
+    readers.push_linear(move first)
+    Loaded { net: move net, labels, readers: std.sync.Mutex.new(move readers) }
+}
+
+priv fn Models.reader(a: Models, i: u64) -> Reader needs { std.sys.Fs } fails { onnx_file.Wrong } {
+    let m = a.all[i]
+    let path = "${a.root}/${m.folder}/${m.file}"
+    let words = a.words(m.folder)?
+    match move (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))) {
+        .Ok(file) => Reader { file: move file, words: move words },
+        .Err(e) => { tokens.Tokens.close(move words); fail onnx_file.Wrong { what: "$path cannot be opened: ${e.kind}" } },
+    }
+}
+
+/// A share of a model, and a reader for one call.
+linear struct Lent { share: std.sync.Shared<Loaded>, reader: Reader }
+
+/// Model `i` for one call. Give it back.
+fn Models.lend(a: Models, i: u64) -> Lent needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, tensor.Quick } fails { Trouble } {
+    let share = a.take(i)?
+    let free: Option<Reader> = share.with({ l => l.readers.with { mut r => try r.pop_linear() } })
+    match move free {
+        .Some(reader) => Lent { share: move share, reader: move reader },
+        .None => match move (try a.reader(i)) {
+            .Ok(reader) => Lent { share: move share, reader: move reader },
+            .Err(_) => { give_back(move share); fail Trouble.Unread },
+        },
+    }
+}
+
+fn Lent.back(move l: Lent) {
+    let Lent { share, reader } = move l
+    let hand: Vec<Reader> = std.Vec.new_linear()
+    hand.push_linear(move reader)
+    share.with({ l => l.readers.with { mut free => { while (try hand.pop_linear()) is .Ok(one) { free.push_linear(move one) } } } })
+    for one in move hand { Reader.close(move one) }
+    give_back(move share)
+}
+
+/// A share of model `i`, opened if need be. Give it back.
+fn Models.take(a: Models, i: u64) -> std.sync.Shared<Loaded> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, tensor.Quick } fails { Trouble } {
+    let all = a.slots.view_linear()
+    all[i].with { mut s =>
+        if s.open.is_empty_linear() {
+            if !a.available(i) { fail Trouble.Missing }
+            let stamp = a.stamp(i)
+            if s.failed == stamp { fail Trouble.Unread }
+            let begin = std.sys.Clock.now()
+            match move (try a.load(i)) {
+                .Ok(l) => s.open.push_linear(std.sync.Shared.new(move l)),
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("the model ${a.all[i].id} cannot be used: ${e.what}")
+                    s.failed = stamp
+                    fail Trouble.Unread
+                },
+            }
+            s.failed = ""
+            s.loads += 1
+            std.sys.Stdio.eprintln("opened ${a.all[i].id} in ${(std.sys.Clock.now() - begin) / 1_000_000} ms")
+        }
+        s.calls += 1
+        s.used = std.sys.Clock.now()
+        std.sync.Shared.share(s.open.view_linear()[0])
+    }
+}
+
+/// Closes the models that nobody used for `idle` nanoseconds. How many were closed.
+pub fn Models.close_idle(a: Models, idle: u64) -> u64 needs { std.sys.Clock, std.sys.Stdio } {
+    let all = a.slots.view_linear()
+    let n: u64 = 0
+    for i in 0..a.all.len() {
+        n += all[i].with { mut s =>
+            if s.open.is_empty_linear() || std.sys.Clock.now() - s.used < idle { return 0 }
+            let share = s.open.pop_linear() catch { _ => return 0 }
+            match std.sync.Shared.try_unwrap(move share) {
+                .Ok(l) => { Loaded.close(move l); std.sys.Stdio.eprintln("closed ${a.all[i].id}: nobody asked for it"); 1 },
+                .Err(share) => { s.open.push_linear(move share); 0 },
+            }
+        }
+    }
+    if n > 0 { let _ = std.mem.trim_heap() }
+    n
+}
+
+pub fn Models.states(a: Models) -> Vec<State> needs { std.sys.Fs, std.sys.Clock } {
+    let all = a.slots.view_linear()
+    let out: Vec<State> = []
+    for i in 0..a.all.len() {
+        let available = a.available(i)
+        let now = std.sys.Clock.now()
+        let (loaded, used, calls, loads) = all[i].with { mut s => (!s.open.is_empty_linear(), s.used, s.calls, s.loads) }
+        out.push(State { label: a.all[i].label.clone(), loaded, available, calls, loads, idle_secs: if used == 0 { 0 } else { (now - used) / 1_000_000_000 } })
+    }
+    out
+}
+
+pub fn Models.progress(a: Models) -> Progress needs { std.sys.Fs } {
+    let p = a.progress.with { mut p => p.clone() }
+    if p.current != "" {
+        p.bytes = if (try std.sys.Fs.stat("${a.root}/${p.current}.download")) is .Ok(s) { s.len } else { 0 }
+        p.all_bytes += p.bytes
+    }
+    p
+}
+
+/// Fetches every file that is not there, the default model first. How many could not be fetched.
+pub fn Models.fetch_all(a: Models) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let todo: Vec<Pin> = []
+    for first in [true, false] {
+        for p in pins() { if (p.folder == a.all[DEFAULT_LEVEL - 1].folder) == first && !is_pinned(a.root, p) { todo.push(p.clone()) } }
+    }
+    let total: u64 = 0
+    for p in todo { total += p.size }
+    a.progress.with { mut p => p = Progress { files: todo.len(), all_total: total, finished: todo.is_empty() } }
+    let failed: u64 = 0
+    for one in todo {
+        a.progress.with { mut p => { p.current = "${one.folder}/${one.name}"; p.total = one.size } }
+        std.sys.Stdio.eprintln("fetching ${one.folder}/${one.name}, ${one.size / 1_000_000} MB")
+        let got = try fetch(a.root, one)
+        if got is .Err(e) { std.sys.Stdio.eprintln(e.what); failed += 1 }
+        let good = got is .Ok(_)
+        a.progress.with { mut p => { p.current = ""; if good { p.files_done += 1; p.all_bytes += one.size } } }
+    }
+    a.progress.with { mut p => p.finished = true }
+    failed
+}

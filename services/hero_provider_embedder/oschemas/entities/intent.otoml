@@ -1,0 +1,41 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "entities"
+summary = "Token-classification named-entity / PII span extraction."
+source_hash = "sha256:21a9a9e56e5f53a1f3f2b7446a2ba770ab7fdaf698a9165e11d7c3d4116bc20e"
+
+purposes = [
+  "check the confidence of person entities in this text",
+  "Search for email entities in this document",
+  "Retrieve organization entities from the memo",
+  "Obtain date entities from the article text",
+  "how many entities are in this paragraph?",
+  "can you extract the PII from this file?",
+  "list location entities found in the report",
+  "our entity extraction missed person entities in invoice",
+  "the entity extraction is returning false positives",
+  "phone entities are missing from the extraction output",
+  "provide a list of person and company entities from the document",
+  "redact all PII entities found by extraction",
+  "fetch person entities from the email body",
+  "show the entity extraction results for this sentence",
+  "Perform NER entity extraction on the incoming stream",
+  "check user input for PII entities via extraction",
+  "extract entities from the text of order #12345",
+  "query PERSON entities from the file report.txt",
+  "run entity extraction on all comments before saving",
+  "trigger entity extraction for PII on each new message",
+]
+
+[[method]]
+name    = "extract_entities"
+summary = "Errors if classifier not loaded"
+purposes = [
+  "extract all person and organization names from this document",
+  "what named entities are in this text?",
+  "the extraction returned no entities for a text with obvious names",
+  "want to get all entity spans and their labels from the input",
+  "run entity extraction on the string 'Alice from IBM'",
+]

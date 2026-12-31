@@ -1,0 +1,41 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "keywords"
+summary = "Embedding-based salient keyphrase extraction (KeyBERT-style with MMR diversity)."
+source_hash = "sha256:84be33de748aa56eca14404e3f74e63324e4013c8e534e9cca2a3281e71e0421"
+
+purposes = [
+  "Extract keywords from this paragraph",
+  "The keyphrases from the document are not accurate",
+  "Extract keyphrases from the article about climate change",
+  "Why are the keyphrases from the text not relevant",
+  "How do I extract keywords from a sentence?",
+  "Please extract keyphrases from this content",
+  "These keyphrases from the text are not important",
+  "The extracted keywords are too many",
+  "My keyphrases are missing the main idea",
+  "The diversity of keywords is too low",
+  "I need keyphrases from the article for my research",
+  "Summarize the document with its keyphrases",
+  "Tell me the keyphrases that describe this text",
+  "Give me the keyphrases from this paragraph for my presentation",
+  "Show me the top 10 keyphrases from the text",
+  "MMR keywords with diversity 0.7",
+  "From the customer feedback report extract keywords",
+  "From the article titled AI Trends, extract keyphrases",
+  "Run keyword extraction on the latest blog post",
+  "Create keyphrases for the new product description",
+]
+
+[[method]]
+name    = "keywords"
+summary = ""
+purposes = [
+  "Extract the top 5 keyphrases from this text",
+  "Can you extract diverse keyphrases from this article",
+  "The keyphrases I got are not diverse enough",
+  "I want a list of the most relevant phrases from this document",
+  "From the blog post about AI, extract keyphrases with diversity 0.5",
+]

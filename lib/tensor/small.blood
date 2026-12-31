@@ -1,0 +1,146 @@
+/// Products with a matrix of 8 bit numbers, as ONNX Runtime does them in a model that is "dynamically quantized":
+/// the left side is made u8 with one factor and one zero for all of it, the sums are whole numbers, and each column of
+/// the matrix has its own factor. The sums are exact, so the answer does not depend on the processor.
+///
+/// There are two ways, with the same sums. A processor with AVX-512 VNNI has an instruction for this: see quick.c. For
+/// all others the weights become 16 bits on the way into a register, once for six rows, and two rows of the matrix are done by one
+/// instruction. That needs no newer processor than the rest of the program.
+namespace tensor
+
+/// The two functions of quick.c. Only for a processor that has the instruction.
+pub shareable extern service Quick {
+    fn quick(n: std.ffi.CSize, k: std.ffi.CSize, a: [u8], b: [u8], apart: std.ffi.CSize, by: [f32], sums: [i32], zero: i32, mut c: [f32], ldc: std.ffi.CSize) = "hero_tensor_quick"
+    fn bytes(x: [f32], wide: std.ffi.CSize, factor: f32, zero: i32, mut out: [u8], full: std.ffi.CSize) = "hero_tensor_bytes"
+}
+
+/// Whether this processor has the instruction.
+pub fn has_quick() -> bool { std.cpu.has_avx512_v4() && std.cpu.has_avx512_vnni() }
+
+/// A matrix of i8, in panels of 16 columns. In a panel two rows lie together: of each 16 rows the first with the ninth, the
+/// second with the tenth, and so on, for then the left side is made with whole registers. With `quick` four rows that
+/// follow each other lie together, and `sums` has the sum of each column.
+pub struct SmallPanels { priv data: Vec<u8>, priv factors: Vec<f32>, priv sums: Vec<i32>, pub quick: bool, pub rows: u64, pub cols: u64 }
+
+pub fn SmallPanels.bytes(p: SmallPanels) -> u64 { p.data.len() }
+
+pub fn SmallPanels.of(file: [u8], factors: [f32], rows: u64, cols: u64, quick: bool) -> SmallPanels requires file.len() == rows * cols && (factors.len() == cols || factors.len() == 1) {
+    let high = (rows + 15) / 16 * 16
+    let wide = (cols + 15) / 16 * 16
+    let p = SmallPanels { data: Vec.filled(high * wide, 0), factors: Vec.filled(wide, 0.0), sums: Vec.filled(if quick { wide } else { 0 }, 0), quick, rows, cols }
+    for c in 0..cols {
+        p.factors[c] = if factors.len() == 1 { factors[0] } else { factors[c] }
+        if quick {
+            let to = c / 16 * 16 * high + c % 16 * 4
+            let sum: i32 = 0
+            for r in 0..rows { let w = file[r * cols + c]; p.data[to + r / 4 * 64 + r % 4] = w; sum += w.to_i8().to_i32() }
+            p.sums[c] = sum
+            continue
+        }
+        let to = c / 16 * 16 * high + c % 16 * 2
+        for r in 0..rows { p.data[to + (r / 16 * 8 + r % 8) * 32 + r / 8 % 2] = file[r * cols + c] }
+    }
+    p
+}
+
+/// How numbers became u8: number = (u8 - zero) * factor.
+@derive(Copy)
+pub struct Scale { pub factor: f32, pub zero: f32 }
+
+/// As the operator DynamicQuantizeLinear of ONNX.
+pub fn scale_of(x: [f32]) -> Scale {
+    let (lo, hi) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(0.0))
+    let i: u64 = 0
+    while i + 8 <= x.len() { let v = std.simd.f32x8.load_slice(x, i); lo = std.simd.f32x8.min(lo, v); hi = std.simd.f32x8.max(hi, v); i += 8 }
+    let (least, most) = (std.simd.f32x8.reduce_min(lo), std.simd.f32x8.reduce_max(hi))
+    while i < x.len() { least = std.f32.min(least, x[i]); most = std.f32.max(most, x[i]); i += 1 }
+    let factor = (most - least) / 255.0
+    if factor == 0.0 { return Scale { factor: 1.0, zero: 0.0 } }
+    Scale { factor, zero: std.f32.clamp(std.f32.round_ties_even(0.0 - least / factor), 0.0, 255.0) }
+}
+
+/// Rows of `x` as u8 with the zero taken off, two columns in each i32.
+@overflow(wrap)
+priv fn in_pairs(x: [f32], wide: u64, s: Scale) -> Vec<i32> {
+    let half = (wide + 15) / 16 * 8
+    let rows = x.len() / wide
+    let out: Vec<i32> = Vec.filled(rows * half, 0)
+    // The number that is added leaves the nearest whole number in the low bits, halves to even.
+    let magic = std.simd.f32x8.splat(12582912.0)
+    let (lo, hi) = (std.simd.f32x8.splat(0.0 - s.zero), std.simd.f32x8.splat(255.0 - s.zero))
+    let div = std.simd.f32x8.splat(s.factor)
+    let (low, high) = (std.simd.i32x8.splat(65535), std.simd.i32x8.splat(65536))
+    let last: Vec<f32> = Vec.filled(16, 0.0)
+    for r in 0..rows {
+        let i: u64 = 0
+        while i < wide {
+            let from = r * wide + i
+            let full = i + 16 <= wide
+            if !full { tensor.copy(x[from..(r + 1) * wide], mut last[0..wide - i]) }
+            let (a, b) = if full { (std.simd.f32x8.load_slice(x, from), std.simd.f32x8.load_slice(x, from + 8)) } else { (std.simd.f32x8.load_slice(last, 0), std.simd.f32x8.load_slice(last, 8)) }
+            let a = std.simd.f32x8.to_i32(std.simd.f32x8.min(std.simd.f32x8.max((a / div + magic) - magic, lo), hi))
+            let b = std.simd.f32x8.to_i32(std.simd.f32x8.min(std.simd.f32x8.max((b / div + magic) - magic, lo), hi))
+            std.simd.i32x8.store_slice((a & low) | (b * high), mut out, r * half + i / 2)
+            i += 16
+        }
+    }
+    out
+}
+
+/// The columns `first`..`last` of x * b, with nothing between the rows. `first` is a multiple of 16.
+/// `s` is the scale of the whole text, of which `x` may be some rows.
+@overflow(wrap)
+pub fn small_columns(x: [f32], s: Scale, b: SmallPanels, first: u64, last: u64) -> Vec<f32> needs { Quick } requires first % 16 == 0 && first < last && last <= b.cols {
+    let n = x.len() / b.rows
+    let by = b.factors.clone()
+    scale(mut by, s.factor)
+    let wide = last - first
+    let full = (wide + 15) / 16 * 16
+    let own: Vec<f32> = Vec.filled(n * full, 0.0)
+    if b.quick {
+        let high = (b.rows + 15) / 16 * 16
+        let a: Vec<u8> = Vec.filled(n * high, 0)
+        Quick.bytes(x, std.ffi.CSize.from_u64(b.rows), s.factor, s.zero.to_i32(), mut a, std.ffi.CSize.from_u64(high))
+        Quick.quick(std.ffi.CSize.from_u64(n), std.ffi.CSize.from_u64(high / 4), a, b.data[first * high..(first + full) * high], std.ffi.CSize.from_u64(high * 16), by[first..first + full], b.sums[first..first + full], s.zero.to_i32(), mut own, std.ffi.CSize.from_u64(full))
+        return closed(move own, n, full, wide)
+    }
+    let a = in_pairs(x, b.rows, s)
+    let k = (b.rows + 15) / 16 * 8
+    let apart = k * 32
+    let sixes = n / 6 * 6
+    let col = first
+    while col < last {
+        let i: u64 = 0
+        while i < sixes { small_6x1(k, a, i * k, k, b.data, col / 16 * apart, 0, by, col, mut own, i * full + col - first, full); i += 6 }
+        col += 16
+    }
+    let i = sixes
+    while i < n {
+        let rows = std.num.min(n - i, 3)
+        let many = 6 / rows
+        col = first
+        while col < last {
+            let (at, to) = (col / 16 * apart, i * full + col - first)
+            if col + many * 16 <= first + full {
+                match rows {
+                    3 => small_3x2(k, a, i * k, k, b.data, at, apart, by, col, mut own, to, full),
+                    2 => small_2x3(k, a, i * k, k, b.data, at, apart, by, col, mut own, to, full),
+                    _ => small_1x6(k, a, i * k, k, b.data, at, apart, by, col, mut own, to, full),
+                }
+                col += many * 16
+            } else {
+                for r in 0..rows { small_1x1(k, a, (i + r) * k, k, b.data, at, 0, by, col, mut own, to + r * full, full) }
+                col += 16
+            }
+        }
+        i += rows
+    }
+    closed(move own, n, full, wide)
+}
+
+/// Rows of `full` numbers, with only the first `wide` of each.
+priv fn closed(move own: Vec<f32>, n: u64, full: u64, wide: u64) -> Vec<f32> {
+    if full == wide { return own }
+    let close: Vec<f32> = Vec.with_capacity(n * wide)
+    for r in 0..n { for c in 0..wide { close.push(own[r * full + c]) } }
+    close
+}

@@ -1,0 +1,57 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "classify"
+summary = "Zero-shot embedding classification, intent detection, routing, and language ID."
+source_hash = "sha256:66da4bb55b2121d88de0491a2a872b1d306a40c3a25e62948135e1ce7556e011"
+
+purposes = [
+  "Classify this article into predefined topics",
+  "Match the intent of this customer request",
+  "Detect the language of this text",
+  "Classify this product review by sentiment and detect its language",
+  "How do I detect the language of these support tickets?",
+  "Classify this inquiry by department",
+  "Find the language of this document",
+  "My classification predictions for this dataset are inaccurate",
+  "My intent detection is not working properly",
+  "My language detection is failing for audio files",
+  "I need to classify incoming emails by department",
+  "Find the intent of this customer message",
+  "Classify this text into a predefined group",
+  "Identify the language of this text",
+  "Intent match this query",
+  "Run language detection on this corpus",
+  "Classify the tweets from yesterday and detect their language",
+  "Detect the intent and language of message from user 123",
+  "Classify and detect language for all product reviews",
+  "Check intent and language of every support ticket",
+]
+
+[[method]]
+name    = "classify"
+summary = ""
+purposes = [
+  "My classifier is mislabeling my test set",
+  "Show me the confidence scores for each category",
+]
+
+[[method]]
+name    = "intent"
+summary = "Capability match + margin gate"
+purposes = [
+  "Match this support ticket to a capability",
+  "Find the capability for this user request",
+  "Find the department capability for this inquiry",
+]
+
+[[method]]
+name    = "detect_language"
+summary = "Gated on LID backend"
+purposes = [
+  "What language is this text written in?",
+  "The language detection keeps returning unknown",
+  "Detect the tongue of my user comments",
+  "Identify the tongue of this document",
+]

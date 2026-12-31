@@ -1,0 +1,53 @@
+namespace engine
+
+test "of a question and a passage that are too long, the passage is cut first" {
+    assert pair_lengths(5, 9, 14) == (5, 9)
+    assert pair_lengths(5, 90, 20) == (5, 15)
+    assert pair_lengths(90, 5, 20) == (15, 5)
+    for most in 4..12 { for a in 0..15 { for b in 0..15 {
+        let (x, y) = pair_lengths(a, b, most)
+        assert x <= a && y <= b && x + y <= most
+        assert a + b <= most || x + y == most
+    } } }
+}
+
+test "a long text goes in pieces of whole characters" {
+    assert windows("", 3) == [""]
+    let all: Vec<str> = ["een", " éé", "n 日", "本"]
+    assert windows("een één 日本", 3) == all
+    let two: Vec<str> = ["abc", "def"]
+    assert windows("abcdef", 3) == two
+}
+
+test "the longest text goes first" {
+    let ids: Vec<Vec<u32>> = [[1], [1, 2, 3], [], [1, 2]]
+    let order: Vec<u64> = [1, 3, 0, 2]
+    assert by_length(ids) == order
+}
+
+test "tokens of one name become one piece" {
+    let labels: Vec<str> = ["O", "B-PER", "I-PER", "B-LOC", "I-LOC"]
+    let text = " Ann Example in Ghent"
+    // Ann, Example, in, Ghent: the last with an I- that begins it, and a token of no letters between.
+    let all: Vec<Guess> = [
+        Guess { label: 1, sure: 1.0, from: 0, to: 4 }, Guess { label: 2, sure: 0.5, from: 4, to: 12 },
+        Guess { label: 0, sure: 0.9, from: 12, to: 15 }, Guess { label: 4, sure: 0.8, from: 15, to: 21 },
+        Guess { label: 4, sure: 0.8, from: 21, to: 21 }, Guess { label: 99, sure: 0.8, from: 0, to: 4 },
+    ]
+    let found = joined(all, labels, text)
+    assert found.len() == 2
+    assert found[0].label == "PER" && text[found[0].from..found[0].to] == "Ann Example" && found[0].sure == 0.75
+    assert found[1].label == "LOC" && text[found[1].from..found[1].to] == "Ghent"
+}
+
+test "the most likely label, and how sure" {
+    let g = guess([0.0, 2.0, 1.0], 3, 5)
+    assert g.label == 1 && std.f32.abs(g.sure - 0.66524096) < 0.000001
+}
+
+test "too much is refused with the limit in the text" {
+    assert (try check(Vec.filled(256, "x"))) is .Ok(_)
+    assert (try check(Vec.filled(257, "x"))) is .Err(_)
+    assert (try check_text("é".repeat(500_000))) is .Ok(_)
+    assert (try check_text("é".repeat(500_001))) is .Err(_)
+}

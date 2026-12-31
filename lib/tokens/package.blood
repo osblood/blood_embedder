@@ -1,0 +1,5 @@
+/// Makes token ids from text, exactly as the Rust library `tokenizers` does for the models that we use.
+Package {
+    name: "tokens"
+    deps: []
+}

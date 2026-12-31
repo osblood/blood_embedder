@@ -1,0 +1,68 @@
+# hero_provider_embedder.similarity — pairwise, batch-nearest, matrix, semantic cache
+
+SimilarityRequest = {
+  a:        str
+  b:        str
+  quality?: u8   # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+SimilarityResult = {
+  score: f32  # cosine [-1, 1] (uncalibrated)
+  model: str
+}
+
+NearestRequest = {
+  query:      str
+  candidates: [str]  # []=empty
+  top_k?:     u32    # ?=all
+  quality?:   u8     # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+ScoredText = {
+  index: u32  # into candidates
+  score: f32  # cosine [-1, 1]
+}
+
+NearestResult = {
+  results: [ScoredText]  # best-first; len <= top_k
+  model:   str
+}
+
+SimilarityMatrixRequest = {
+  texts:    [str]  # []=empty
+  quality?: u8     # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+SimilarityRow = {
+  cells: [f32]  # cosine(row, texts[j])
+}
+
+# Row-major N×N matrix: rows[i].cells[j] = sim(texts[i], texts[j])
+SimilarityMatrixResult = {
+  rows:  [SimilarityRow]
+  model: str
+}
+
+CacheMatchRequest = {
+  query:     str
+  cached:    [str]  # []=miss
+  threshold: f32    # min cosine for hit, e.g. 0.9
+  quality?:  u8     # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+CacheMatchResult = {
+  hit:   bool  # best score >= threshold
+  index: i64   # best match in cached; -1 if empty
+  score: f32   # best cosine; 0.0 if empty
+  model: str
+}
+
+service SimilarityService {
+  version:     "0.6.0"
+  description: "Embedding-based similarity: pairwise, query-vs-batch, full matrix, and semantic-cache match."
+
+  similarity(request: SimilarityRequest)              -> SimilarityResult
+  nearest(request: NearestRequest)                    -> NearestResult
+  similarity_matrix(request: SimilarityMatrixRequest) -> SimilarityMatrixResult
+  cache_match(request: CacheMatchRequest)             -> CacheMatchResult
+}

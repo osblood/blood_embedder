@@ -1,0 +1,5 @@
+/// Arithmetic of a text model on the processor: products of matrices, layer norm, softmax, gelu.
+Package {
+    name: "tensor"
+    ffi: Ffi { symbols: ["hero_tensor_*"], common: Link { c_sources: ["quick.c"], c_flags: ["-O3"] } }
+}

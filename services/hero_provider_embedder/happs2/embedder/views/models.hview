@@ -1,0 +1,54 @@
+# Models: the model files on this machine and how each quality level is doing.
+view models "Models"
+
+import "widgets/frame"
+
+use blood_embedder.admin
+
+query mem = blood_embedder.admin.mem_info()
+    refresh every 10s
+    remote
+query listed = blood_embedder.admin.models_list()
+    remote
+
+let files = mem.?value.?models.?files.orValue([])
+let states = mem.?value.?models.?states.orValue([])
+
+EmFrame "models"
+    PageHead "Models" sub=(string(size(listed.?value.?data.orValue([]))) + " models served · " + string(mem.?value.?models.?total_disk_bytes.orValue(0) / 1048576) + " MB on disk")
+    LoadError of=mem title="Could not read the models" method="blood_embedder.admin.mem_info" retry=true
+        on retry: reload mem
+    Card title="Quality levels"
+        Table states as s key=s.name search=false
+            Col "Level"
+                Text s.name size=13 weight=medium
+            Col "State" by=string(s.loaded)
+                Badge (s.loaded ? "loaded" : s.available ? "unloaded" : "missing") tone=(s.loaded ? "success" : s.available ? "neutral" : "danger")
+            Col "Calls" by=s.calls
+                Text string(s.calls) size=13
+            Col "Loads" by=s.loads
+                Text string(s.loads) size=13
+            Col "Idle" by=s.idle_secs
+                Duration s.idle_secs
+            empty
+                if not mem.?error.hasValue()
+                    EmptyState (mem.loading ? "Reading the quality levels…" : "No quality levels") sub="The embedder lists its levels once it has started; Overview says whether it runs."
+    Card title="Model files"
+        Table files as f key=(f.dir + "/" + f.file) search=false
+            Col "Model"
+                Text (f.dir + " · " + f.label) size=13
+            Col "File"
+                Text f.file mono=true size=12 tone=mut
+            Col "Size" by=f.bytes
+                Size f.bytes
+            Col "On disk" by=string(f.present)
+                Badge (f.present ? "present" : "missing") tone=(f.present ? "success" : "danger")
+            empty
+                if not mem.?error.hasValue()
+                    EmptyState (mem.loading ? "Reading the model files…" : "No model files on this machine") sub="The embedder downloads a level's model the first time that level is used: run one in the Playground."
+    Card title="Names the service answers to"
+        Row gap=2 wrap=true
+            for m in listed.?value.?data.orValue([]) key m.id max 20
+                Pill m.id
+            empty
+                Text (listed.loading ? "Reading…" : listed.?error.hasValue() ? "Could not read them: " + listed.?error.?message.orValue("") : "None yet.") tone=mut size=14

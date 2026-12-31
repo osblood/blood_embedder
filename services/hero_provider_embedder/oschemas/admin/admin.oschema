@@ -1,0 +1,123 @@
+# hero_provider_embedder.admin — health, status, model listing, memory, ORT info
+
+HealthResult = {
+  status:       str  # "ok" | "starting"
+  service:      str
+  version:      str
+  models_ready: bool # all embedders + reranker loaded
+}
+
+# OpenAI /v1/models entry
+ModelEntry = {
+  id:       str  # e.g. "bge-small-q1"
+  object:   str  # "model"
+  owned_by: str  # "hero_provider_embedder"
+}
+
+ModelsListResult = {
+  object: str          # "list"
+  data:   [ModelEntry]
+}
+
+DownloadProgress = {
+  current_file:         str  # ""=idle/done
+  bytes_downloaded:     u64  # current file
+  bytes_total:          u64  # current file; 0=unknown
+  files_done:           u32
+  files_total:          u32
+  finished:             bool
+  bytes_total_all:      u64  # set total; 0=unknown
+  bytes_downloaded_all: u64  # set total
+}
+
+ModelLoadProgress = {
+  models_done:  u32
+  models_total: u32
+  last_loaded:  str  # ""=none
+}
+
+StatusResult = {
+  status:          str               # "ok" | "starting"
+  models_ready:    bool              # all models loaded
+  models_root:     str
+  download:        DownloadProgress
+  model_load:      ModelLoadProgress
+  limits_warnings: [str]             # HERO_LIMIT_* unmatched rows (non-blocking)
+  limits_errors:   [str]             # HERO_LIMIT_* invalid rows (held → 503)
+  limits_age_ms:   i64               # ms since last hero_proc read; -1=never
+}
+
+ProcMem = {
+  pid:       u32
+  rss_bytes: u64
+}
+
+SysMem = {
+  total_bytes:     u64
+  used_bytes:      u64
+  available_bytes: u64
+}
+
+ModelFile = {
+  label:   str  # e.g. "Q1 INT8 384d"
+  dir:     str  # e.g. "bge-small"
+  file:    str  # e.g. "model.int8.onnx"
+  bytes:   u64  # 0=absent
+  present: bool
+}
+
+ModelState = {
+  name:      str  # e.g. "Q3 Quality (bge-base)"
+  loaded:    bool # in memory (lazy-load, idle-unload)
+  available: bool # file on disk
+  calls:     u64  # since start
+  loads:     u64  # >1 = unloaded when idle
+  idle_secs: u64  # s since last call; 0=never
+}
+
+# Subprocess worker (lazy-spawned, stopped on idle/OOM)
+WorkerState = {
+  kind:      str  # "long" | "entities" | "rerank"
+  running:   bool
+  pid:       u32  # 0=stopped
+  rss_bytes: u64  # 0=stopped
+  calls:     u64  # since start
+  spawns:    u64  # >1 = restarted
+  idle_secs: u64  # s since last call; 0=never
+}
+
+ModelsMem = {
+  root:             str
+  loaded_embedders: u32
+  reranker_loaded:  bool
+  total_disk_bytes: u64
+  files:            [ModelFile]
+  states:           [ModelState]
+  workers:          [WorkerState] # []=in-process
+  idle_unload_secs: u32           # s; 0=never
+}
+
+MemInfoResult = {
+  process: ProcMem
+  system:  SysMem
+  models:  ModelsMem
+}
+
+OrtInfoResult = {
+  installed:   bool
+  version:     str  # "unknown"=missing
+  path:        str  # ORT_DYLIB_PATH; "—"=unset
+  min_version: str
+}
+
+service AdminService {
+  version:     "0.6.0"
+  description: "Operational surface for hero_provider_embedder — health, status, model listing, memory and ORT info."
+
+  health()      -> HealthResult
+  system_ping() -> HealthResult     # alias of health
+  models_list() -> ModelsListResult
+  status()      -> StatusResult
+  mem_info()    -> MemInfoResult
+  ort_info()    -> OrtInfoResult
+}

@@ -1,0 +1,66 @@
+/// The files of the models on the disk: each is fetched once from its pinned address, and used only with the pinned sha256.
+namespace engine
+
+/// How the download goes.
+pub struct Progress {
+    pub current: str = "", pub bytes: u64 = 0, pub total: u64 = 0, pub files_done: u64 = 0, pub files: u64 = 0,
+    pub finished: bool = false, pub all_bytes: u64 = 0, pub all_total: u64 = 0,
+}
+
+priv fn hex(b: [u8]) -> str {
+    let s: Vec<u8> = []
+    for x in b { s.push_hex(x.to_u64(), 2, .Lower) }
+    std.text.from_utf8_lossy(s)
+}
+
+priv fn sha256_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+    let sum = std.crypto.Sha256.new()
+    let b = map.view_of()
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.num.min(b.len(), at + 1_048_576)
+        sum.update(b[at..end])
+        at = end
+    }
+    let out = hex(std.crypto.Sha256.finish(mut sum))
+    std.ReadMap.close(move map) ?? ()
+    out
+}
+
+/// What the note beside a checked file says: it is good for the file with this size and this time.
+priv fn note_of(p: Pin, s: std.sys.Stat) -> str { "${p.sha256} ${s.len} ${s.modified.ns}\n" }
+
+/// True when the file is there and is the pinned one. It is read whole only the first time.
+pub fn is_pinned(root: str, p: Pin) -> bool needs { std.sys.Fs } {
+    let path = "$root/${p.folder}/${p.name}"
+    let s = std.sys.Fs.stat(path) ?? return false
+    if s.len != p.size { return false }
+    let note = note_of(p, s)
+    if (std.sys.Fs.read_text("$path.sha256") ?? "") == note { return true }
+    if (sha256_of(path) ?? "") != p.sha256 { return false }
+    std.sys.Fs.write_atomic("$path.sha256", note) ?? ()
+    true
+}
+
+/// Fetches one file beside its place, checks it, and puts it there.
+priv fn fetch(root: str, p: Pin) needs { std.sys.Fs, std.sys.Process } fails { onnx_file.Wrong } {
+    let path = "$root/${p.folder}/${p.name}"
+    let part = "$path.download"
+    std.sys.Fs.make_dir_all("$root/${p.folder}") ?? ()
+    let c = std.sys.command("curl")
+    for a in ["-sS", "--location", "--fail", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60", "--output", part.clone(), p.url.clone()] { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, 3_600_000_000_000)
+    let done = std.sys.Process.run_status(c) catch { std.sys.IoError { kind, .. } => fail onnx_file.Wrong { what: "curl does not run: $kind" } }
+    if !(done.status is .Code { code: 0 }) {
+        std.sys.Fs.remove(part) ?? ()
+        fail onnx_file.Wrong { what: "${p.folder}/${p.name} cannot be fetched: ${done.stderr.trim()}" }
+    }
+    let got = sha256_of(part) ?? ""
+    if got != p.sha256 {
+        std.sys.Fs.remove(part) ?? ()
+        fail onnx_file.Wrong { what: "${p.url} has the sha256 $got and not ${p.sha256}: it is not used" }
+    }
+    std.sys.Fs.rename(part, path) catch { std.sys.IoError { kind, .. } => fail onnx_file.Wrong { what: "$path cannot be written: $kind" } }
+    let _ = is_pinned(root, p)
+}

@@ -1,0 +1,203 @@
+/// Who called and how much, and the limits for everybody but this Hero and its admins.
+///
+/// Each call begins with `enter` and, when it went well, ends with `done`. What was used goes to hero_db a moment later, so
+/// a call never waits for that: every call in the stream `usage`, and for each day the totals of each caller in a hash.
+namespace embedder.usage
+
+/// The most texts in a method whose work grows with their square, for a caller with limits.
+pub const MOST_GROUPED: u64 = 1000
+pub const MOST_CELLS: u64 = 2000
+
+priv const SECOND: u64 = 1_000_000_000
+/// The rows are read again after 2 seconds; after a minute without an answer nobody with limits is served.
+priv const FRESH: u64 = 2 * SECOND
+priv const STALE: u64 = 60 * SECOND
+/// What waits to be written; more is dropped, and counted.
+priv const QUEUE: u64 = 8192
+/// About how many calls the stream keeps, and how long the totals of a day stay.
+priv const STREAM_MOST: u64 = 1_000_000
+priv const KEEP_SECS: u64 = 35 * 86_400
+/// The most fields in the hash of a day. New callers after that are counted together.
+priv const FIELDS_MOST: u64 = 50_000
+
+/// A call that is let in.
+pub struct Ticket { caller: str, class: str, group: str, method: str, units: u64, totals: bool, at: i64 }
+
+/// The rows, and how old they are. `read_at` 0: never read.
+priv struct Known { rows: limits.Rows, read_at: u64, tried_at: u64 }
+
+/// How the limits are, for an admin. `age_ms` -1: never read.
+pub struct Health { pub warnings: Vec<str>, pub errors: Vec<str>, pub age_ms: i64 }
+
+pub struct Book {
+    priv name: str
+    priv router: rpcbin.Peer
+    priv known: std.sync.Mutex<Known>
+    priv counters: std.sync.Mutex<limits.Counters>
+    priv waiting: std.sync.Mutex<Vec<Ticket>>
+    priv dropped: std.sync.Atomic<u64>
+}
+
+pub shareable service Usage {
+    /// Lets the call of whoever calls now in, or says why not. `most`: more texts are only for this Hero and its admins.
+    fn enter(method: str, bytes: u64, units: u64, most: u64) -> Ticket fails { rpcbin.Fault }
+    /// The call went well.
+    fn done(t: Ticket)
+    fn health() -> Health
+}
+
+priv fn units() -> Vec<limits.Unit> {
+    [
+        limits.Unit { name: "TEXTS", daily: true, strangers: (5_000, 50_000), known: (100_000, 1_000_000) },
+        limits.Unit { name: "RPM", daily: false, strangers: (60, 0), known: (600, 0) },
+        limits.Unit { name: "MAX_BYTES_PER_CALL", daily: false, strangers: (262_144, 0), known: (4_194_304, 0) },
+    ]
+}
+
+pub fn Book.new(name: str, router: rpcbin.Peer) -> Book {
+    Book {
+        name: name.clone(), router: router.clone(), known: std.sync.Mutex.new(Known { rows: limits.read("EMBEDDER", units(), []), read_at: 0, tried_at: 0 }),
+        counters: std.sync.Mutex.new(limits.Counters.new()), waiting: std.sync.Mutex.new([]), dropped: std.sync.Atomic.new(0u64),
+    }
+}
+
+pub fn Book.close(move b: Book) {
+    let Book { known, counters, waiting, .. } = move b
+    let _ = std.sync.Mutex.into_inner(move known)
+    let _ = std.sync.Mutex.into_inner(move counters)
+    let _ = std.sync.Mutex.into_inner(move waiting)
+}
+
+priv fn refused(r: limits.Refusal) -> rpcbin.Fault {
+    rpcbin.Fault { status: 1, code: r.code, text: r.text.clone(), data: if r.wait is .Some(s) { .Some("{\"retry_after_secs\":$s}") } else { .None } }
+}
+
+/// Who calls: a name for the books, the class, and for a caller with limits who that is.
+priv fn named(who: rpcbin.SessionInfo) -> (str, str, Option<limits.Caller>) fails { rpcbin.Fault } {
+    if who.box { return ("local", "box", .None) }
+    let key: Option<str> = if who.router_key is .Some(k) { if limits.is_key(k) { .Some(k.lower()) } else { .None } } else { .None }
+    if who.admin {
+        let id = if who.user_key is .Some(u) { "admin:$u" } else if key is .Some(k) { "peer:$k" } else { "admin" }
+        return (id, "admin", .None)
+    }
+    // Through the open door of the router: known by a key, and still a stranger.
+    if key is .Some(k) {
+        let id = "peer:$k"
+        return (id.clone(), if who.anonymous { "default" } else { "named" }, .Some(limits.Caller { id, key: .Some(k), known: !who.anonymous }))
+    }
+    if who.user_key is .Some(u) { return ("user:$u", "named", .Some(limits.Caller { id: "user:$u", key: .None, known: true })) }
+    fail rpcbin.Fault { status: 1, code: 401, text: if who.anonymous { "admitted through the open door but no caller key" } else { "caller names neither a key, a user nor a source" } }
+}
+
+/// Reads the rows again when they are old. When hero_router does not answer the last ones count for a minute.
+priv fn Book.rows(b: Book) -> limits.Rows needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    let now = std.sys.Clock.now()
+    b.known.with { mut k =>
+        if (k.read_at == 0 || now - k.read_at >= FRESH) && (k.tried_at == 0 || now - k.tried_at >= FRESH) {
+            k.tried_at = now
+            let found: Result<Vec<(str, str)>, rpcbin.Fault> = try ask_rows(b.router, b.name)
+            match found {
+                .Ok(list) => { k.rows = limits.read("EMBEDDER", units(), list); k.read_at = now },
+                .Err(e) => std.sys.Stdio.eprintln("${b.name}: the limits cannot be read: ${e.text}"),
+            }
+        }
+        if k.read_at == 0 || now - k.read_at > STALE { fail refused(limits.unavailable("the limits cannot be read from hero_router; limited callers are refused until they can")) }
+        k.rows.clone()
+    }
+}
+
+priv fn ask_rows(router: rpcbin.Peer, name: str) -> Vec<(str, str)> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = embedder.settings.enter(router, name, router.r#service)?
+    defer embedder.settings.leave(router, peer)
+    let all = provide { embedder.router_secrets.SecretsCalls.Remote(peer) } {
+        embedder.router_secrets.SecretsCalls.secret_query(embedder.router_secrets.SecretFilter { key: .Some("HERO_LIMIT_*") })?
+    }
+    [(s.key.clone(), s.value.clone()) for s in all]
+}
+
+pub layer Usage.Live(b: Book): Usage needs { rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    fn enter(method: str, bytes: u64, units: u64, most: u64) -> Ticket fails { rpcbin.Fault } {
+        let (caller, class, limited) = named(rpcbin.Caller.who())?
+        let at = std.sys.Clock.wall().ns / 1_000_000
+        // An admin by a key is in the totals of the day, as every caller with limits is.
+        let t = Ticket { caller, class: class.clone(), group: if class == "admin" { "ADMIN" } else { "" }, method: method.clone(), units, totals: class == "admin", at: at / 1000 }
+        if t.totals && !t.caller.starts_with("peer:") { t.totals = false; t.group = "" }
+        let .Some(who) = limited else { return t }
+        if units > most {
+            fail rpcbin.Fault { status: 1, code: 413, text: "${method.split(".")[1]} takes at most $most texts per call and this one carries $units" }
+        }
+        let rows = b.rows()?
+        let group: Result<str, limits.Refusal> = try { rows.fits(who, bytes)?; b.counters.with { mut c => c.admit(rows, who, units, "TEXTS", "texts", at.to_u64())? } }
+        match group {
+            .Ok(g) => Ticket { group: g, totals: true, ..t },
+            .Err(r) => fail refused(r),
+        }
+    }
+    fn done(t: Ticket) {
+        let kept = b.waiting.with { mut w => if w.len() < QUEUE { w.push(t.clone()); true } else { false } }
+        if !kept { let _ = b.dropped.fetch_add(1, .Relaxed) }
+    }
+    fn health() -> Health {
+        // What is wrong with the rows is in `errors` and in the age.
+        let read = try { let _ = b.rows()?; true } catch { rpcbin.Fault { .. } => false }
+        let now = std.sys.Clock.now()
+        b.known.with { mut k => Health { warnings: k.rows.warnings.clone(), errors: k.rows.errors.clone(), age_ms: if !read && k.read_at == 0 { -1 } else { ((now - k.read_at) / 1_000_000).to_i64() } } }
+    }
+}
+
+/// What one call is in the stream.
+priv fn line(t: Ticket, name: str) -> str {
+    "{\"ts\":${t.at},\"caller\":${std.json.encode(t.caller)},\"class\":\"${t.class}\",\"group\":\"${t.group}\",\"service\":\"$name\",\"method\":\"${t.method}\",\"units\":${t.units},\"unit_kind\":\"texts\",\"vendor\":null,\"cached\":false}"
+}
+
+/// The day of a time in seconds, as 20261231.
+priv fn day_of(secs: i64) -> str { std.time.format_date(std.time.civil_from_days(secs / 86_400)).replace("-", "") }
+
+/// Writes to database `index` of hero_db what was used, about each second, until it is stopped. When hero_db does not
+/// answer, what waited is lost for the books; the calls themselves never notice.
+pub fn Book.write(b: Book, index: u32) needs { std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+    let (made, told, written) = (false, false, 0u64)
+    let fields: Set<str> = Set.new()
+    let today = ""
+    while (try std.tasks.sleep(std.time.millis(1000))) is .Ok(_) {
+        let all: Vec<Ticket> = b.waiting.with { mut w => { std.mem.take(mut w) } }
+        if all.is_empty() { continue }
+        try {
+            let peer = embedder.settings.enter(b.router, b.name, "hero_db")?
+            defer embedder.settings.leave(b.router, peer)
+            provide { embedder.hero_db.KvsCalls.Remote(peer) } {
+                if !made {
+                    // It fails when the database is there already: good too.
+                    made = try { let _ = embedder.hero_db.KvsCalls.database_create(embedder.hero_db.DatabaseCreateReq { db: .Some(index) })?; true } catch { rpcbin.Fault { .. } => true }
+                }
+                for t in all {
+                    let row: Map<str, str> = Map.new()
+                    row.insert("row", line(t, b.name))
+                    let _ = embedder.hero_db.KvsCalls.stream_add(embedder.hero_db.StreamAddReq { key: "usage", fields: row, db: index })?
+                    written += 1
+                    if written % 1000 == 0 { let _ = embedder.hero_db.KvsCalls.stream_trim(embedder.hero_db.StreamTrimReq { key: "usage", maxlen: STREAM_MOST, db: index })? }
+                    if !t.totals { continue }
+                    let day = "${b.name}:usage:${day_of(t.at)}"
+                    if day != today {
+                        fields = Set.new()
+                        for f in embedder.hero_db.KvsCalls.redis_hgetall(embedder.hero_db.RedisKeyReq { key: day.clone(), db: index })?.fields.keys() { fields.insert(f.clone()) }
+                    }
+                    let place = "${t.caller.replace("|", "/")}|${t.group}|${t.method}|texts"
+                    if !fields.contains("$place|q") && fields.len() >= FIELDS_MOST { place = "overflow|${t.group}|${t.method}|texts" }
+                    let _ = embedder.hero_db.KvsCalls.redis_hincrby(embedder.hero_db.RedisHIncrByReq { key: day.clone(), field: "$place|q", increment: t.units.to_i64(), db: index })?
+                    let _ = embedder.hero_db.KvsCalls.redis_hincrby(embedder.hero_db.RedisHIncrByReq { key: day.clone(), field: "$place|n", increment: 1, db: index })?
+                    fields.insert("$place|q")
+                    fields.insert("$place|n")
+                    if day != today {
+                        let _ = embedder.hero_db.KvsCalls.redis_expire(embedder.hero_db.RedisExpireReq { key: day.clone(), seconds: KEEP_SECS, db: index })?
+                        today = day
+                    }
+                }
+            }
+            told = false
+        } catch { rpcbin.Fault { text, .. } => {
+            if !told { std.sys.Stdio.eprintln("${b.name}: what was used does not reach hero_db: $text") }
+            told = true
+        } }
+    }
+}

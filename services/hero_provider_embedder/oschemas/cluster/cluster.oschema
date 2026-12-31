@@ -1,0 +1,54 @@
+# hero_provider_embedder.cluster — bounded text clustering & near-duplicate detection
+
+# method knobs: kmeans→k | agglomerative→threshold | dbscan→eps+min_pts
+ClusterRequest = {
+  texts:      [str]  # []=empty
+  method?:    str    # "kmeans" | "agglomerative" | "dbscan"; ?="kmeans"
+  k?:         u32    # kmeans target count; ?=auto
+  threshold?: f32    # agglomerative distance cut [0, 2]; ?=default
+  eps?:       f32    # dbscan radius [0, 2]; ?=default
+  min_pts?:   u32    # dbscan core neighbors; ?=default
+  quality?:   u8     # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+# Indices into input texts; unlabelled (representatives aid LLM naming)
+Cluster = {
+  id:              u32
+  member_indices:  [u32]
+  representatives: [u32]  # closest to centroid, best-first
+  size:            u32    # len(member_indices)
+}
+
+ClusterResult = {
+  clusters: [Cluster]
+  noise:    [u32]      # dbscan only; [] otherwise
+  method:   str
+  model:    str
+}
+
+# Convenience wrapper over agglomerative clustering
+DeduplicateRequest = {
+  texts:     [str]  # []=empty
+  threshold: f32    # min cosine similarity, e.g. 0.9
+  quality?:  u8     # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+# Duplicate set (size >= 2)
+DuplicateGroup = {
+  representative: u32    # centroid-nearest index to keep
+  member_indices: [u32]  # incl. representative
+}
+
+DeduplicateResult = {
+  groups: [DuplicateGroup]  # each size >= 2
+  unique: [u32]             # singleton indices
+  model:  str
+}
+
+service ClusterService {
+  version:     "0.6.0"
+  description: "Embedding clustering (kmeans / agglomerative / dbscan) plus near-duplicate detection."
+
+  cluster(request: ClusterRequest)         -> ClusterResult
+  deduplicate(request: DeduplicateRequest) -> DeduplicateResult
+}

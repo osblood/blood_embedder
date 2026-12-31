@@ -1,0 +1,22 @@
+# hero_provider_embedder.entities — NER and PII span extraction
+
+# UTF-8 byte offsets [start, end) into original input text
+ExtractedEntity = {
+  text:       str
+  label:      str  # model tag set, e.g. "PERSON" | "ORG" | "DATE" | "PII_EMAIL"
+  confidence: f32  # [0, 1]
+  start:      u32  # byte offset, inclusive
+  end:        u32  # byte offset, exclusive
+}
+
+ExtractResult = {
+  entities: [ExtractedEntity]  # document order
+  model:    str
+}
+
+service EntitiesService {
+  version:     "0.6.0"
+  description: "Token-classification named-entity / PII span extraction."
+
+  extract_entities(text: str) -> ExtractResult  # errors if classifier not loaded
+}

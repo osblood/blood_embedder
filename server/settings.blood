@@ -1,0 +1,48 @@
+/// The settings, from the secrets that hero_router keeps.
+namespace embedder.settings
+
+priv const DATABASE: str = "HERO_PROVIDER_EMBEDDER_DB_INDEX"
+priv const NORMAL: u32 = 13
+
+/// What an admin can set, with what it means: the rows are made, empty, so that they can be found.
+priv const ALL: [(str, str); 7] = [
+    (DATABASE, "database of hero_db for what was used; empty = 13"),
+    ("HERO_LIMIT_EMBEDDER_TEXTS", "limit for strangers: texts a day as \"each caller,all together\"; empty = 5000,50000"),
+    ("HERO_LIMIT_EMBEDDER_TEXTS__GROUP_NAMED", "limit for callers that this Hero knows: texts a day as \"each caller,all together\"; empty = 100000,1000000"),
+    ("HERO_LIMIT_EMBEDDER_RPM", "limit for strangers: calls a minute for each caller; empty = 60"),
+    ("HERO_LIMIT_EMBEDDER_RPM__GROUP_NAMED", "limit for callers that this Hero knows: calls a minute for each caller; empty = 600"),
+    ("HERO_LIMIT_EMBEDDER_MAX_BYTES_PER_CALL", "limit for strangers: bytes in one call; empty = 262144"),
+    ("HERO_LIMIT_EMBEDDER_MAX_BYTES_PER_CALL__GROUP_NAMED", "limit for callers that this Hero knows: bytes in one call; empty = 4194304"),
+]
+
+/// The service `to` on this Hero, with a session of ours.
+pub fn enter(router: rpcbin.Peer, name: str, to: str) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    let s = provide { rpcbin.Sessions.Remote(router) } {
+        rpcbin.Sessions.session_open_local(rpcbin.LocalSession { r#service: name.clone(), clients: [rpcbin.ClientVersion { r#service: to.clone(), commit: rpcbin.Bin { bytes: [] } }] })?
+    }
+    rpcbin.Peer { r#service: to.clone(), path: router.path.replace("/${router.r#service}/", "/$to/"), session: s.rpc_session.bytes.clone() }
+}
+
+/// Whether the session is closed. One that cannot be closed ends by itself.
+pub fn leave(router: rpcbin.Peer, peer: rpcbin.Peer) -> bool needs { std.sys.Net } {
+    try { provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() })? }; true } catch { rpcbin.Fault { .. } => false }
+}
+
+/// Makes the rows that are not there, and reads the number of the database. None: it is no number, and nothing is written.
+pub fn load(router: rpcbin.Peer, name: str) -> Option<u32> needs { std.sys.Net, std.sys.Stdio } fails { rpcbin.Fault } {
+    let peer = enter(router, name, router.r#service)?
+    defer leave(router, peer)
+    let said = provide { embedder.router_secrets.SecretsCalls.Remote(peer) } {
+        for (key, what) in ALL {
+            if embedder.router_secrets.SecretsCalls.secret_exists(key) ?? true { continue }
+            let row = embedder.router_secrets.Secret { key: key.clone(), description: "hero_provider_embedder: $what", tags: ["hero_provider_embedder"] }
+            if (try embedder.router_secrets.SecretsCalls.secret_set(row)) is .Err(e) { std.sys.Stdio.eprintln("$name: the setting $key cannot be made: ${e.text}") }
+        }
+        embedder.router_secrets.SecretsCalls.secret_get_by_key(DATABASE)?.value.trim().clone()
+    }
+    if said == "" { return .Some(NORMAL) }
+    let n: Option<u64> = try std.num.parse_u64(said)
+    if n is .Some(x) { if x < 1000 { return .Some(x.to_u32()) } }
+    std.sys.Stdio.eprintln("$name: $DATABASE is '$said', which is no number of a database: what is used is not written down until that is right and the service starts again")
+    .None
+}

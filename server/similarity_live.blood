@@ -1,0 +1,52 @@
+/// What the domain `similarity` does: how near texts are to each other.
+namespace embedder.similarity
+
+pub layer SimilarityApi.Live: SimilarityApi needs { engine.Engine, embedder.usage.Usage } {
+    fn similarity(request: SimilarityRequest) -> SimilarityResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("similarity.similarity", request.a.len() + request.b.len(), 2, std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let v = embedder.texts.embed(level, [request.a.clone(), request.b.clone()])?.rows
+        embedder.usage.Usage.done(call)
+        SimilarityResult { score: meaning.cosine(v[0], v[1]), model: embedder.texts.model_of(level).id }
+    }
+
+    fn nearest(request: NearestRequest) -> NearestResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("similarity.nearest", request.query.len() + embedder.texts.bytes(request.candidates), 1 + request.candidates.len(), std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let out = NearestResult { results: [], model: embedder.texts.model_of(level).id }
+        if !request.candidates.is_empty() {
+            let v = embedder.texts.embed(level, embedder.texts.before(request.query, request.candidates))?.rows
+            let scores = [meaning.cosine(v[0], v[i]) for i in 1..v.len()]
+            let order = meaning.ranked(scores)
+            if request.top_k is .Some(k) { order.truncate(k.to_u64()) }
+            out.results = [ScoredText { index: i.to_u32(), score: scores[i] } for i in order]
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+
+    fn similarity_matrix(request: SimilarityMatrixRequest) -> SimilarityMatrixResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("similarity.similarity_matrix", embedder.texts.bytes(request.texts), request.texts.len(), embedder.usage.MOST_CELLS)?
+        let level = embedder.texts.level(request.quality)?
+        let v = if request.texts.is_empty() { [] } else { embedder.texts.embed(level, request.texts)?.rows }
+        embedder.usage.Usage.done(call)
+        SimilarityMatrixResult { rows: [SimilarityRow { cells: [meaning.cosine(a, b) for b in v] } for a in v], model: embedder.texts.model_of(level).id }
+    }
+
+    fn cache_match(request: CacheMatchRequest) -> CacheMatchResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("similarity.cache_match", request.query.len() + embedder.texts.bytes(request.cached), 1 + request.cached.len(), std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let out = CacheMatchResult { hit: false, index: -1, score: 0.0, model: embedder.texts.model_of(level).id }
+        if !request.cached.is_empty() {
+            let v = embedder.texts.embed(level, embedder.texts.before(request.query, request.cached))?.rows
+            // Of equal ones the last.
+            let best: u64 = 1
+            for i in 2..v.len() { if meaning.cosine(v[0], v[i]) >= meaning.cosine(v[0], v[best]) { best = i } }
+            out.index = (best - 1).to_i64()
+            out.score = meaning.cosine(v[0], v[best])
+            out.hit = out.score >= request.threshold
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+}

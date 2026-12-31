@@ -1,0 +1,20 @@
+/// What the domain `keywords` does: the words and phrases that say what a text is about.
+namespace embedder.keywords
+
+pub layer KeywordsApi.Live: KeywordsApi needs { engine.Engine, embedder.usage.Usage } {
+    fn keywords(request: KeywordsRequest) -> KeywordsResult fails { rpcbin.Fault } {
+        let phrases = meaning.phrases(request.text, meaning.phrase_length(request.ngram_max.to_u64()))
+        let call = embedder.usage.Usage.enter("keywords.keywords", request.text.len(), 1 + phrases.len(), std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let out = KeywordsResult { model: embedder.texts.model_of(level).id }
+        if !phrases.is_empty() {
+            let all = embedder.texts.embed(level, embedder.texts.before(request.text, phrases))?.rows
+            let v = [all[i].clone() for i in 1..all.len()]
+            let fit = [meaning.cosine(all[0], x) for x in v]
+            let chosen = meaning.choose(v, fit, if request.top_k == 0 { 10 } else { request.top_k.to_u64() }, std.num.clamp(request.diversity, 0.0, 1.0))
+            out.keywords = [ScoredKeyword { keyword: phrases[i].clone(), score: std.num.clamp(fit[i], 0.0, 1.0) } for i in chosen]
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+}

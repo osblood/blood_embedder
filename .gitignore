@@ -1,0 +1,13 @@
+/target/
+/lib/*
+!/lib/tensor/
+!/lib/onnx_file/
+!/lib/encoder/
+!/lib/tokens/
+!/lib/engine/
+!/lib/meaning/
+!/lib/language/
+gen/
+stamp.blood
+
+__pycache__/

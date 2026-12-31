@@ -1,0 +1,50 @@
+/// What the domain `cluster` does: texts that say about the same are put together.
+namespace embedder.cluster
+
+priv fn small(all: Vec<u64>) -> Vec<u32> { [i.to_u32() for i in all] }
+
+pub layer ClusterApi.Live: ClusterApi needs { engine.Engine, embedder.usage.Usage } {
+    fn cluster(request: ClusterRequest) -> ClusterResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("cluster.cluster", embedder.texts.bytes(request.texts), request.texts.len(), embedder.usage.MOST_GROUPED)?
+        let level = embedder.texts.level(request.quality)?
+        let method = request.method ?? "kmeans"
+        let out = ClusterResult { method: method.clone(), model: embedder.texts.model_of(level).id }
+        let n = request.texts.len()
+        if n > 0 {
+            let v = embedder.texts.embed(level, request.texts)?.rows
+            let of: Vec<Option<u64>> = match method {
+                "agglomerative" => [.Some(g) for g in meaning.by_joining(v, request.threshold ?? 0.5)],
+                "dbscan" => meaning.by_density(v, request.eps ?? 0.3, std.num.max(request.min_pts ?? 2, 1).to_u64()),
+                _ => {
+                    let k = if request.k is .Some(k) { std.num.max(k.to_u64(), 1) } else { std.f64.ceil(std.f64.sqrt(n.to_f64())).to_u64() }
+                    [.Some(g) for g in meaning.around_centres(v, std.num.min(k, n), 50)]
+                },
+            }
+            for m in meaning.members(of) {
+                let first = meaning.from_centre(v, m)
+                first.truncate(3)
+                out.clusters.push(Cluster { id: out.clusters.len().to_u32(), member_indices: small(m), representatives: small(first), size: m.len().to_u32() })
+            }
+            out.noise = [i.to_u32() for i in 0..n if of[i] is .None]
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+
+    fn deduplicate(request: DeduplicateRequest) -> DeduplicateResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("cluster.deduplicate", embedder.texts.bytes(request.texts), request.texts.len(), embedder.usage.MOST_GROUPED)?
+        let level = embedder.texts.level(request.quality)?
+        let out = DeduplicateResult { model: embedder.texts.model_of(level).id }
+        if !request.texts.is_empty() {
+            let v = embedder.texts.embed(level, request.texts)?.rows
+            let of = meaning.by_joining(v, std.num.clamp(1.0 - request.threshold, 0.0, 2.0))
+            for m in meaning.members([.Some(g) for g in of]) {
+                if m.len() == 1 { out.unique.push(m[0].to_u32()) } else {
+                    out.groups.push(DuplicateGroup { representative: meaning.from_centre(v, m)[0].to_u32(), member_indices: small(m) })
+                }
+            }
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+}

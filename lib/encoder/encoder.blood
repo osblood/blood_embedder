@@ -1,0 +1,83 @@
+/// A text model of the family of BERT, read from its ONNX file.
+///
+/// We do not run the graph of the file: we know these models, and take only their weights. So the steps that a general
+/// runtime does one by one go together here, and nothing is worked out that the answer does not need.
+namespace encoder
+
+///
+/// The table of words is not in it: that is read from the file, which the caller maps and gives to `run`.
+pub struct Encoder {
+    pub plan: Plan
+    priv words: Words
+    /// Added to every token: the row of the token's type.
+    priv kind: Vec<f32>
+    /// Positions as rows to add, or empty.
+    priv places: Vec<f32>
+    /// Positions as angles, or empty; and those of the layers that look near.
+    priv turns: Turns
+    priv near_turns: Turns
+    /// See `distances_of`, or empty.
+    priv distances: Vec<u32>
+    priv first_norm: Norm
+    priv layers: Vec<Layer>
+    priv last_norm: Norm
+    /// What comes after the layers, when the model has it.
+    priv heads: Vec<Dense>
+}
+
+/// Bytes of memory for the weights. The table of words is not in it: that is the file.
+pub fn Encoder.bytes(e: Encoder) -> u64 {
+    let n: u64 = 0
+    for l in e.layers {
+        for d in [l.qkv.w.bytes(), l.out.w.bytes(), l.up.w.bytes(), l.down.w.bytes()] { n += d }
+        for h in 0..l.far_keys.len() { n += l.far_keys[h].bytes() + l.far_queries[h].bytes() }
+    }
+    n
+}
+
+/// One row of `plan.wide` numbers for each token. `file` is the model file.
+pub fn Encoder.run(e: Encoder, file: [u8], ids: [u32], spread: bool) -> Vec<f32> needs { std.tasks.Tasks, tensor.Quick } requires ids.len() > 0 && ids.len() <= e.plan.longest {
+    let d = e.plan.wide
+    let x: Vec<f32> = Vec.filled(ids.len() * d, 0.0)
+    for i in 0..ids.len() {
+        e.word(file, ids[i].to_u64(), mut x[i * d..(i + 1) * d])
+        if !e.kind.is_empty() { tensor.add(mut x[i * d..(i + 1) * d], e.kind) }
+        if !e.places.is_empty() { tensor.add(mut x[i * d..(i + 1) * d], e.places[i * d..(i + 1) * d]) }
+    }
+    e.first_norm.rows(mut x, e.plan.tiny)
+    e.layers(mut x, spread)
+    e.last_norm.rows(mut x, e.plan.tiny)
+    x
+}
+
+priv fn Encoder.word(e: Encoder, file: [u8], id: u64, mut x: [f32]) {
+    let d = x.len()
+    match e.words {
+        .Float { at } => tensor.floats_into(file[at + id * d * 4..at + (id + 1) * d * 4], mut x),
+        .Half { at } => tensor.halves_into(file[at + id * d * 2..at + (id + 1) * d * 2], mut x),
+        .Rows { at, factors } => { let f = factors[id]; for i in 0..d { x[i] = file[at + id * d + i].to_i8().to_f32() * f } },
+        .Bytes { at, factor, zero } => { for i in 0..d { x[i] = (file[at + id * d + i].to_f32() - zero) * factor } },
+    }
+}
+
+/// The part after the layers that has the number `head`: x * w + bias.
+pub fn Encoder.head(e: Encoder, head: u64, x: [f32]) -> Vec<f32> needs { tensor.Quick } {
+    let y: Vec<f32> = Vec.filled(x.len() / e.heads[head].w.rows() * e.heads[head].w.cols(), 0.0)
+    e.heads[head].rows(x, mut y)
+    y
+}
+
+/// The mean of all rows.
+pub fn mean(x: [f32], wide: u64) -> Vec<f32> {
+    let y: Vec<f32> = Vec.filled(wide, 0.0)
+    let n = x.len() / wide
+    for i in 0..n { tensor.add(mut y, x[i * wide..(i + 1) * wide]) }
+    tensor.scale(mut y, 1.0 / n.to_f32())
+    y
+}
+
+/// Makes the length 1.
+pub fn to_unit(mut x: [f32]) {
+    let n = std.f32.sqrt(tensor.sum_of_squares(x))
+    tensor.scale(mut x, 1.0 / (if n > 0.000000000001 { n } else { 0.000000000001 }))
+}

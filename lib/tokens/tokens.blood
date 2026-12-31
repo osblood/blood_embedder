@@ -1,0 +1,508 @@
+/// From text to token numbers.
+namespace tokens
+
+/// What a text became. `from` and `to` are the bytes of the text that each token stands for.
+pub struct Found { pub ids: Vec<u32>, pub from: Vec<u32>, pub to: Vec<u32> }
+
+fn Found.none() -> Found { Found { ids: [], from: [], to: [] } }
+
+fn Found.add(mut f: Found, id: u32, from: u32, to: u32) {
+    f.ids.push(id)
+    f.from.push(from)
+    f.to.push(to)
+}
+
+priv struct Special { word: Vec<u8>, id: u32, flags: u32 }
+
+/// The vocabulary of one model, mapped in memory.
+pub linear struct Tokens { priv map: std.ReadMap, priv raw: Vec<Special>, priv late: Vec<Special>, priv byte_ids: Vec<u32> }
+
+/// The longest word first, so that the first that fits is the one to take.
+priv fn specials(f: [u8], late: bool) -> Vec<Special> {
+    let out: Vec<Special> = []
+    let at = head(f, AT_ADDED).to_u64()
+    for _ in 0..head(f, ADDED) {
+        let n = number(f, at + 8).to_u64()
+        let flags = number(f, at + 4)
+        if (flags & NORMALIZED != 0) == late { out.push(Special { word: f[at + 12..at + 12 + n].to_vec(), id: number(f, at), flags: flags }) }
+        at += 12 + (n + 3) / 4 * 4
+    }
+    out.sort_by({ a, b => b.word.len().cmp(a.word.len()) })
+    out
+}
+
+/// The bytes that GPT-2 writes as the character with the same number.
+priv fn shown(x: u64) -> bool { x >= 33 && x <= 126 || x >= 161 && x <= 172 || x >= 174 && x <= 255 }
+
+/// GPT-2 writes each byte as a visible character. This is the character of a byte.
+priv fn visible(b: u64) -> u32 {
+        if shown(b) { return b.to_u32() }
+    let n: u32 = 256
+    for i in 0..b { if !shown(i) { n += 1 } }
+    n
+}
+
+pub fn open(move map: std.ReadMap) -> Tokens fails { Wrong } {
+    if !is_table(map.view_of()) {
+        map.close() ?? ()
+        fail Wrong { what: "this is not a vocabulary file" }
+    }
+    let f = map.view_of()
+    let raw = specials(f, false)
+    let late = specials(f, true)
+    let byte_ids: Vec<u32> = []
+    for b in 0..256 {
+        let word: Vec<u8> = []
+        if head(f, RULES) & BYTE_LEVEL != 0 { word.push_scalar(visible(b)) } else {
+            word.push_str("<0x")
+            word.push_hex(b, 2, .Upper)
+            word.push_str(">")
+        }
+        byte_ids.push(word_of(f, hash(word), [], word))
+    }
+    Tokens { map: map, raw: raw, late: late, byte_ids: byte_ids }
+}
+
+pub fn Tokens.close(move t: Tokens) {
+    let Tokens { map, .. } = t
+    map.close() ?? ()
+}
+
+pub fn Tokens.first(t: Tokens) -> u32 { head(t.map.view_of(), FIRST) }
+
+pub fn Tokens.last(t: Tokens) -> u32 { head(t.map.view_of(), LAST) }
+
+/// The place, end and number in `list` of the next special token in `b`, from `at`.
+priv fn next_special(list: Vec<Special>, b: [u8], at: u64) -> Option<(u64, u64, u64)> {
+    if list.is_empty() { return .None }
+    let starts: [bool; 256] = [false; 256]
+    for s in list { starts[s.word[0].to_u64()] = true }
+    for i in at..b.len() {
+        if !starts[b[i].to_u64()] { continue }
+        for k in 0..list.len() {
+            let n = list[k].word.len()
+            if i + n <= b.len() && b[i..i + n] == list[k].word { return .Some((i, i + n, k)) }
+        }
+    }
+    .None
+}
+
+/// All of a text, without the tokens that go around it.
+pub fn Tokens.encode(t: Tokens, text: str) -> Found {
+    let out = Found.none()
+    let all = Text.of(text)
+    if t.raw.is_empty() {
+        t.piece(all, mut out)
+        return out
+    }
+    t.cut(t.raw, all, text, true, mut out)
+    out
+}
+
+/// Takes the special tokens of `list` out of `all`, and gives what is between them to the next step.
+priv fn Tokens.cut(t: Tokens, list: Vec<Special>, all: Text, b: [u8], raw: bool, mut out: Found) {
+    // The place of a byte in `b` as the number of its character.
+    let byte: u64 = 0
+    let char: u64 = 0
+    let done: u64 = 0
+    let at: u64 = 0
+    while next_special(list, b, at) is .Some(hit) {
+        let (begin, end, k) = hit
+        while byte < begin {
+            byte += std.text.scalar_len(b[byte])
+            char += 1
+        }
+        let first = char
+        while byte < end {
+            byte += std.text.scalar_len(b[byte])
+            char += 1
+        }
+        let last = char
+        if list[k].flags & TAKES_LEFT != 0 { while first > done && is(all.chars[first - 1], SPACE) { first -= 1 } }
+        if list[k].flags & TAKES_RIGHT != 0 {
+            while last < all.chars.len() && is(all.chars[last], SPACE) {
+                last += 1
+                byte += std.text.scalar_len(b[byte])
+            }
+            char = last
+        }
+        if first > done { if raw { t.piece(all.part(done, first), mut out) } else { t.words(all.part(done, first), mut out) } }
+        out.add(list[k].id, all.from[first], all.to[last - 1])
+        done = last
+        at = byte
+    }
+    if done < all.chars.len() { if raw { t.piece(all.part(done, all.chars.len()), mut out) } else { t.words(all.part(done, all.chars.len()), mut out) } }
+}
+
+/// Normalizes a piece of the text in which there is no special token.
+priv fn Tokens.piece(t: Tokens, move p: Text, mut out: Found) {
+    let f = t.map.view_of()
+    let kind = head(f, KIND)
+    let rules = head(f, RULES)
+    if kind == WORD_PIECE {
+        p.clean()
+        p.space_chinese()
+        if rules & LOWER_CASE != 0 {
+            p.strip_accents()
+            p.lower()
+        }
+    } else if kind == UNIGRAM {
+        if rules & STRIP != 0 { p.strip() }
+        p.map(f[head(f, AT_MAP).to_u64()..head(f, AT_LETTERS).to_u64()])
+        if rules & STRIP != 0 { p.one_space() }
+    } else if rules & BYTE_LEVEL != 0 {
+        p.compose()
+    }
+    if t.late.is_empty() {
+        t.words(p, mut out)
+    } else {
+        let s = p.string()
+        t.cut(t.late, p, s, false, mut out)
+    }
+}
+
+/// Cuts a normalized piece in words, and looks up each.
+priv fn Tokens.words(t: Tokens, p: Text, mut out: Found) {
+    let f = t.map.view_of()
+    let kind = head(f, KIND)
+    let rules = head(f, RULES)
+    let n = p.chars.len()
+    let work = Work.new()
+    if kind == WORD_PIECE {
+        let begin: u64 = 0
+        for i in 0..n {
+            let c = p.chars[i]
+            let k = class_of(c)
+            if k & (SPACE | PUNCT) == 0 { continue }
+            if i > begin { word_piece(f, p, begin, i, mut work, mut out) }
+            if k & SPACE == 0 { word_piece(f, p, i, i + 1, mut work, mut out) }
+            begin = i + 1
+        }
+        if n > begin { word_piece(f, p, begin, n, mut work, mut out) }
+        return
+    }
+    if rules & BYTE_LEVEL != 0 {
+        let at: u64 = 0
+        while at < n {
+            let end = gpt_word(p.chars, at)
+            work.byte_word(t.byte_ids, p, at, end)
+            work.join(f)
+            work.give(mut out)
+            at = end
+        }
+        return
+    }
+    // Words that begin with `▁`. One that does not gets it.
+    let begin: u64 = 0
+    while begin < n {
+        if rules & SPLIT_WHITE != 0 && is(p.chars[begin], SPACE) {
+            begin += 1
+            continue
+        }
+        let end = begin + 1
+        while end < n && p.chars[end] != 32 && p.chars[end] != LOW_LINE && !(rules & SPLIT_WHITE != 0 && is(p.chars[end], SPACE)) { end += 1 }
+        let starts = p.chars[begin] == 32 || p.chars[begin] == LOW_LINE
+        let bare = !starts && (begin == 0 || rules & SPLIT_WHITE != 0 && is(p.chars[begin - 1], SPACE))
+        work.letters_of(p, begin, end, bare)
+        if kind == UNIGRAM { unigram(f, mut work, mut out) } else {
+            work.symbols(f, t.byte_ids)
+            work.join(f)
+            work.give(mut out)
+        }
+        begin = end
+    }
+}
+
+const LOW_LINE: u32 = 0x2581
+
+/// The end of the word that begins at `at`: `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`.
+priv fn gpt_word(c: Vec<u32>, at: u64) -> u64 {
+    let n = c.len()
+    if c[at] == 39 && at + 1 < n {
+        let x = c[at + 1]
+        if x == 115 || x == 116 || x == 109 || x == 100 { return at + 2 }
+        if at + 2 < n {
+            let y = c[at + 2]
+            if x == 114 && y == 101 || x == 118 && y == 101 || x == 108 && y == 108 { return at + 3 }
+        }
+    }
+    let kinds = LETTER | NUMBER | BLANK
+    let i = if c[at] == 32 && at + 1 < n { at + 1 } else { at }
+    let k = class_of(c[i]) & kinds
+    if k & BLANK == 0 {
+        while i < n && class_of(c[i]) & kinds == k { i += 1 }
+        return i
+    }
+    i = at
+    while i < n && is(c[i], BLANK) { i += 1 }
+    if i < n && i - at > 1 { i - 1 } else { i }
+}
+
+/// The word in hand, and what is needed to work on it. It is used again for each word.
+/// `letters` are its bytes, and character i begins at `starts[i]`.
+priv struct Work {
+    letters: Vec<u8>, starts: Vec<u64>, from: Vec<u32>, to: Vec<u32>, hashes: Vec<u32>,
+    ids: Vec<u32>, id_from: Vec<u32>, id_to: Vec<u32>, before: Vec<u32>, after: Vec<u32>, heap: Vec<(u64, u32)>,
+    best: Vec<f64>, best_from: Vec<u64>, best_id: Vec<u32>,
+}
+
+priv fn Work.new() -> Work {
+    Work {
+        letters: [], starts: [], from: [], to: [], hashes: [], ids: [], id_from: [], id_to: [], before: [], after: [], heap: [],
+        best: [], best_from: [], best_id: [],
+    }
+}
+
+priv fn Work.letter(mut w: Work, c: u32, from: u32, to: u32) {
+    w.letters.push_scalar(c)
+    w.starts.push(w.letters.len())
+    w.from.push(from)
+    w.to.push(to)
+}
+
+/// Takes the characters `begin` to `end`, with spaces as `▁`, and one before it when `bare`.
+priv fn Work.letters_of(mut w: Work, p: Text, begin: u64, end: u64, bare: bool) {
+    w.letters.clear()
+    w.starts.clear()
+    w.starts.push(0)
+    w.from.clear()
+    w.to.clear()
+    if bare { w.letter(LOW_LINE, p.from[begin], p.to[begin]) }
+    for i in begin..end { w.letter(if p.chars[i] == 32 { LOW_LINE } else { p.chars[i] }, p.from[i], p.to[i]) }
+}
+
+const CONTINUES: [u8; 2] = [35, 35]
+
+/// The longest token that the rest of the word begins with, again and again. A word with a part that is no token is unknown.
+priv fn word_piece(f: [u8], p: Text, begin: u64, end: u64, mut w: Work, mut out: Found) {
+    let unknown = head(f, UNKNOWN) - 1
+    let mark = out.ids.len()
+    let count = end - begin
+    if count <= 100 {
+        w.letters.clear()
+        w.starts.clear()
+        w.starts.push(0)
+        for i in begin..end {
+            w.letters.push_scalar(p.chars[i])
+            w.starts.push(w.letters.len())
+        }
+        let longest = head(f, LONGEST).to_u64()
+        let at: u64 = 0
+        while at < count {
+            let h = if at == 0 { SEED } else { mix(mix(SEED, 35), 35) }
+            let before: [u8] = if at == 0 { CONTINUES[0..0] } else { CONTINUES[0..2] }
+            let first = w.starts[at]
+            let found: u32 = 0
+            let stop = at
+            w.hashes.clear()
+            for i in at..count {
+                if w.starts[i + 1] - first > longest { break }
+                for b in w.letters[w.starts[i]..w.starts[i + 1]] { h = mix(h, b) }
+                w.hashes.push(h)
+            }
+            let k = w.hashes.len()
+            while k > 0 {
+                found = word_of(f, w.hashes[k - 1], before, w.letters[first..w.starts[at + k]])
+                if found != 0 {
+                    stop = at + k
+                    break
+                }
+                k -= 1
+            }
+            if found == 0 { break }
+            out.add(found - 1, p.from[begin + at], p.to[begin + stop - 1])
+            at = stop
+        }
+        if at == count { return }
+    }
+    out.ids.truncate(mark)
+    out.from.truncate(mark)
+    out.to.truncate(mark)
+    out.add(unknown, p.from[begin], p.to[end - 1])
+}
+
+/// The way through the word with the highest sum of scores.
+priv fn unigram(f: [u8], mut w: Work, mut out: Found) {
+    let n = w.starts.len() - 1
+    let unknown = head(f, UNKNOWN) - 1
+    let longest = head(f, LONGEST).to_u64()
+    let worst = score_of(f, head(f, COUNT))
+    w.best.clear()
+    w.best_from.clear()
+    w.best_id.clear()
+    for _ in 0..n + 1 {
+        w.best.push(0.0)
+        w.best_from.push(n + 1)
+        w.best_id.push(0)
+    }
+    for i in 0..n {
+        let here = w.best[i]
+        let single = false
+        let h = SEED
+        let first = w.starts[i]
+        for j in i..n {
+            if w.starts[j + 1] - first > longest { break }
+            for b in w.letters[w.starts[j]..w.starts[j + 1]] { h = mix(h, b) }
+            let id = word_of(f, h, [], w.letters[first..w.starts[j + 1]])
+            if id == 0 { continue }
+            let score = here + score_of(f, id - 1)
+            if w.best_from[j + 1] > n || score > w.best[j + 1] {
+                w.best[j + 1] = score
+                w.best_from[j + 1] = i
+                w.best_id[j + 1] = id - 1
+            }
+            if j == i { single = true }
+        }
+        if !single {
+            let score = here + worst
+            if w.best_from[i + 1] > n || score > w.best[i + 1] {
+                w.best[i + 1] = score
+                w.best_from[i + 1] = i
+                w.best_id[i + 1] = unknown
+            }
+        }
+    }
+    // Back from the end. Unknown ones that touch become one.
+    w.ids.clear()
+    w.id_from.clear()
+    w.id_to.clear()
+    let at = n
+    while at > 0 {
+        let from = w.best_from[at]
+        let id = w.best_id[at]
+        if id == unknown && !w.ids.is_empty() && w.ids[w.ids.len() - 1] == unknown {
+            w.id_from[w.ids.len() - 1] = w.from[from]
+        } else {
+            w.ids.push(id)
+            w.id_from.push(w.from[from])
+            w.id_to.push(w.to[at - 1])
+        }
+        at = from
+    }
+    let k = w.ids.len()
+    while k > 0 {
+        k -= 1
+        out.add(w.ids[k], w.id_from[k], w.id_to[k])
+    }
+}
+
+const NOTHING: u32 = 0xFFFF_FFFF
+
+priv fn Work.symbol(mut w: Work, id: u32, from: u32, to: u32) {
+    w.ids.push(id)
+    w.id_from.push(from)
+    w.id_to.push(to)
+}
+
+/// The characters of the word as tokens. One that is no token becomes its bytes, and else unknown.
+priv fn Work.symbols(mut w: Work, f: [u8], byte_ids: Vec<u32>) {
+    let unknown = head(f, UNKNOWN)
+    w.ids.clear()
+    w.id_from.clear()
+    w.id_to.clear()
+    let waiting: Option<(u32, u32)> = .None
+    for i in 0..w.starts.len() - 1 {
+        let (begin, end) = (w.starts[i], w.starts[i + 1])
+        let id = word_of(f, hash(w.letters[begin..end]), [], w.letters[begin..end])
+        if id != 0 {
+            if waiting is .Some(u) { w.symbol(unknown - 1, u.0, u.1) }
+            waiting = .None
+            w.symbol(id - 1, w.from[i], w.to[i])
+            continue
+        }
+        let all = true
+        for k in begin..end { if byte_ids[w.letters[k].to_u64()] == 0 { all = false } }
+        if all {
+            for k in begin..end { w.symbol(byte_ids[w.letters[k].to_u64()] - 1, w.from[i], w.to[i]) }
+        } else if unknown != 0 {
+            waiting = if waiting is .Some(u) { .Some((u.0, w.to[i])) } else { .Some((w.from[i], w.to[i])) }
+        }
+    }
+    if waiting is .Some(u) { w.symbol(unknown - 1, u.0, u.1) }
+}
+
+/// The bytes of the characters `begin` to `end` as tokens.
+priv fn Work.byte_word(mut w: Work, byte_ids: Vec<u32>, p: Text, begin: u64, end: u64) {
+    w.ids.clear()
+    w.id_from.clear()
+    w.id_to.clear()
+    for i in begin..end {
+        w.letters.clear()
+        w.letters.push_scalar(p.chars[i])
+        for k in 0..w.letters.len() {
+            let id = byte_ids[w.letters[k].to_u64()]
+            if id != 0 { w.symbol(id - 1, p.from[i], p.to[i]) }
+        }
+    }
+}
+
+priv fn Work.push(mut w: Work, x: (u64, u32)) {
+    w.heap.push(x)
+    let i = w.heap.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if w.heap[up].0 <= x.0 { break }
+        w.heap[i] = w.heap[up]
+        i = up
+    }
+    w.heap[i] = x
+}
+
+priv fn Work.pop(mut w: Work) -> (u64, u32) {
+    let top = w.heap[0]
+    let x = w.heap[w.heap.len() - 1]
+    w.heap.truncate(w.heap.len() - 1)
+    let n = w.heap.len()
+    if n == 0 { return top }
+    let i: u64 = 0
+    loop {
+        let k = i * 2 + 1
+        if k >= n { break }
+        if k + 1 < n && w.heap[k + 1].0 < w.heap[k].0 { k += 1 }
+        if w.heap[k].0 >= x.0 { break }
+        w.heap[i] = w.heap[k]
+        i = k
+    }
+    w.heap[i] = x
+    top
+}
+
+/// Puts the pair that begins at symbol `i` in the heap, when it can be joined: the lowest rank first, and of equals the leftmost.
+priv fn Work.offer(mut w: Work, f: [u8], i: u32) {
+    let next = w.after[i.to_u64()]
+    if next == NOTHING { return }
+    if pair_of(f, w.ids[i.to_u64()], w.ids[next.to_u64()]) is .Some(m) { w.push(((m.0.to_u64() << 32) | i.to_u64(), m.1)) }
+}
+
+/// Joins pairs of symbols until none is left that can be. A symbol that went in another has the number NOTHING.
+priv fn Work.join(mut w: Work, f: [u8]) {
+    let n = w.ids.len()
+    if n < 2 { return }
+    w.before.clear()
+    w.after.clear()
+    w.heap.clear()
+    for i in 0..n {
+        w.before.push(if i == 0 { NOTHING } else { i.to_u32() - 1 })
+        w.after.push(if i + 1 == n { NOTHING } else { i.to_u32() + 1 })
+    }
+    for i in 0..n { w.offer(f, i.to_u32()) }
+    while !w.heap.is_empty() {
+        let (key, made) = w.pop()
+        let i = key & 0xFFFF_FFFF
+        if w.ids[i] == NOTHING || w.after[i] == NOTHING { continue }
+        let j = w.after[i].to_u64()
+        let .Some(now) = pair_of(f, w.ids[i], w.ids[j]) else { continue }
+        if now.1 != made { continue }
+        w.ids[i] = made
+        w.id_to[i] = w.id_to[j]
+        w.ids[j] = NOTHING
+        w.after[i] = w.after[j]
+        if w.after[j] != NOTHING { w.before[w.after[j].to_u64()] = i.to_u32() }
+        if w.before[i] != NOTHING { w.offer(f, w.before[i]) }
+        w.offer(f, i.to_u32())
+    }
+}
+
+priv fn Work.give(w: Work, mut out: Found) {
+    for i in 0..w.ids.len() { if w.ids[i] != NOTHING { out.add(w.ids[i], w.id_from[i], w.id_to[i]) } }
+}

@@ -1,0 +1,23 @@
+O:
+format      = "hero.service/1"
+name        = "hero_provider_embedder"
+title       = "Hero Provider Embedder"
+line        = "Stateless text-understanding daemon: embeddings, reranking, similarity, classify, cluster, entities, keywords"
+description = "Stateless text-understanding daemon in seven domains (admin, classify, cluster, embed, entities, keywords, similarity). Exposes JSON-RPC 2.0 on rpc.sock and OpenAI-compatible REST on rest.sock."
+status      = "ok"
+
+[[programs]]
+name      = "hero_provider_embedder"
+kind      = "daemon"
+dir       = "crates/hero_provider_embedder_server"
+line      = "Loads BGE ONNX embedders + reranker and serves JSON-RPC 2.0 (rpc.sock) and OpenAI-compatible REST (rest.sock) over Unix sockets."
+platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"]
+
+[[uis]]
+name  = "ui"
+kind  = "dioxus"
+dir   = "crates/hero_provider_embedder_ui"
+title = "Hero Provider Embedder"
+
+[run]
+args = ["--server"]

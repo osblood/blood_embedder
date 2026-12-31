@@ -1,0 +1,171 @@
+/// The language of a text: first the script, by counting letters; then, when more languages use that script, a score from
+/// the letters that each alphabet has and from the groups of three letters that each language uses most.
+namespace language
+
+/// A language by its two letters, and how sure that is, 0 to 1.
+pub struct Guess { pub code: str, pub sure: f64 }
+
+priv struct Score { lang: u32, score: f64 }
+
+/// What a script needs to tell its languages apart. Scripts without an alphabet have no `letters`.
+priv struct Script { profiles: Vec<u32>, grams: Vec<u64>, langs: Vec<u32>, letters: Vec<u32>, who: Vec<u64> }
+
+/// The place of `x` in an ordered list.
+priv fn place(all: [u32], x: u32) -> Option<u64> {
+    let (low, high) = (0u64, all.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if all[mid] == x { return .Some(mid) }
+        if all[mid] < x { low = mid + 1 } else { high = mid }
+    }
+    .None
+}
+
+priv fn is_stop(c: u32) -> bool { c <= 0x40 || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E) }
+
+/// The number of the script of a letter.
+priv fn script_of(c: u32, order: Vec<u64>) -> Option<u64> {
+    if c == 0x1D2B || c == 0x1D78 {
+        for s in order { if s == LATIN || s == CYRILLIC { return .Some(s) } }
+    }
+    let (low, high) = (0u64, SCRIPT_FROM.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if SCRIPT_TO[mid] < c { low = mid + 1 } else { high = mid }
+    }
+    if low < SCRIPT_FROM.len() && SCRIPT_FROM[low] <= c { .Some(SCRIPT[low].to_u64()) } else { .None }
+}
+
+/// The best language and up to `more` others, each the best when those before it are left out.
+pub fn detect(text: str, more: u64) -> Vec<Guess> {
+    let counts: Vec<u64> = Vec.filled(ONLY.len(), 0)
+    // A script that is met moves one place forward; of two with as many letters the one in front wins.
+    let order: Vec<u64> = [i for i in 0..ONLY.len()]
+    for ch in std.text.chars(text) {
+        let c = ch + 0
+        if is_stop(c) { continue }
+        let .Some(s) = script_of(c, order) else { continue }
+        counts[s] += 1
+        let at: u64 = 0
+        while order[at] != s { at += 1 }
+        if at > 0 {
+            order[at] = order[at - 1]
+            order[at - 1] = s
+        }
+    }
+    let main = order[0]
+    for s in order { if counts[s] > counts[main] { main = s } }
+    if counts[main] == 0 { return [] }
+    if ONLY[main] != 999 { return [Guess { code: CODES[ONLY[main].to_u64()], sure: 1.0 } for _ in 0..more + 1] }
+    if main == MANDARIN { return chinese(counts, more) }
+    // The small letter of this one is two characters, and one of the alphabets counts on that.
+    many(script(main), std.text.lower(text.replace("İ", "i\u{307}")), more)
+}
+
+priv fn chinese(counts: Vec<u64>, more: u64) -> Vec<Guess> {
+    let japanese = counts[KATAKANA] + counts[HIRAGANA]
+    let part = japanese.to_f64() / (japanese + counts[MANDARIN]).to_f64()
+    let (code, sure): (str, f64) = if part > 0.2 { ("ja", 1.0) } else if part > 0.05 { ("ja", 0.5) } else if part > 0.02 { ("zh", 0.5) } else { ("zh", 1.0) }
+    let out = [Guess { code: code.clone(), sure }]
+    // Without Chinese only Japanese is left; without Japanese the answer stays what it was.
+    for _ in 0..more { out.push(if code == "zh" { Guess { code: "ja", sure: 1.0 } } else { Guess { code: code.clone(), sure } }) }
+    out
+}
+
+priv fn script(which: u64) -> Script {
+    match which {
+        LATIN => Script { profiles: LATIN_PROFILES.to_vec(), grams: LATIN_GRAMS.to_vec(), langs: LATIN_LANGS.to_vec(), letters: LATIN_LETTERS.to_vec(), who: LATIN_WHO.to_vec() },
+        CYRILLIC => Script { profiles: CYRILLIC_PROFILES.to_vec(), grams: CYRILLIC_GRAMS.to_vec(), langs: CYRILLIC_LANGS.to_vec(), letters: CYRILLIC_LETTERS.to_vec(), who: CYRILLIC_WHO.to_vec() },
+        ARABIC => Script { profiles: ARABIC_PROFILES.to_vec(), grams: ARABIC_GRAMS.to_vec(), langs: ARABIC_LANGS.to_vec(), letters: [], who: [] },
+        DEVANAGARI => Script { profiles: DEVANAGARI_PROFILES.to_vec(), grams: DEVANAGARI_GRAMS.to_vec(), langs: DEVANAGARI_LANGS.to_vec(), letters: [], who: [] },
+        _ => Script { profiles: HEBREW_PROFILES.to_vec(), grams: HEBREW_GRAMS.to_vec(), langs: HEBREW_LANGS.to_vec(), letters: [], who: [] },
+    }
+}
+
+/// How far a group may be from its place in a profile, and how many groups a profile has.
+const FAR: u64 = 300
+
+priv fn many(s: Script, text: str, more: u64) -> Vec<Guess> {
+    let (by_letter, letters) = letter_scores(s, text)
+    let (by_group, groups) = group_scores(s, text)
+    let weight = std.num.clamp(2.0 / 3.0 - letters.to_f64() / 300.0, 1.0 / 3.0, 2.0 / 3.0)
+    let left: Vec<Score> = []
+    for a in by_letter {
+        for b in by_group { if b.lang == a.lang { left.push(Score { lang: a.lang, score: a.score * weight + b.score * (1.0 - weight) }) } }
+    }
+    let out: Vec<Guess> = []
+    while out.len() <= more && !left.is_empty() {
+        sort(mut left)
+        let sure = if left.len() > 1 { surety(left[0].score, left[1].score, groups) } else { 1.0 }
+        out.push(Guess { code: CODES[left[0].lang.to_u64()], sure })
+        left = [left[i].clone() for i in 1..left.len()]
+    }
+    out
+}
+
+/// The highest first.
+priv fn sort(mut all: Vec<Score>) { all.sort_by({ a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }) }
+
+priv fn surety(best: f64, second: f64, count: u64) -> f64 {
+    if best == 0.0 { return 0.0 }
+    if second == 0.0 { return best }
+    let enough = 3.0 / count.to_f64() + 0.015
+    let rate = (best - second) / second
+    if rate > enough { 1.0 } else { rate / enough }
+}
+
+/// How well the letters fit each alphabet, and how many letters there are.
+priv fn letter_scores(s: Script, text: str) -> (Vec<Score>, u64) {
+    if s.letters.is_empty() { return ([Score { lang: l, score: 1.0 } for l in s.langs], 1) }
+    let points: Vec<u64> = Vec.filled(s.langs.len(), 0)
+    let n: u64 = 0
+    for ch in std.text.chars(text) {
+        let c = ch + 0
+        if is_stop(c) { continue }
+        n += 1
+        if place(s.letters, c) is .Some(at) { for i in 0..points.len() { points[i] += (s.who[at] >> i & 1) * 2 } }
+    }
+    let out = [Score { lang: s.langs[i], score: (std.num.max(points[i], n) - n).to_f64() / n.to_f64() } for i in 0..points.len()]
+    sort(mut out)
+    (out, n)
+}
+
+/// How near the most used groups of the text are to those of each language, and how many different ones there are.
+priv fn group_scores(s: Script, text: str) -> (Vec<Score>, u64) {
+    let seen: Map<u64, u64> = Map.new()
+    let counts: Vec<u64> = []
+    let (a, b) = (0x20u64, 0u64)
+    let first = true
+    for ch in std.text.chars("$text ") {
+        let c = if is_stop(ch + 0) { 0x20u64 } else { (ch + 0).to_u64() }
+        if !first && !(b == 0x20 && (a == 0x20 || c == 0x20)) {
+            let at = seen.ensure(a << 42 | b << 21 | c, counts.len())
+            if at == counts.len() { counts.push(0) }
+            counts[at] += 1
+        }
+        if !first { a = b }
+        first = false
+        b = c
+    }
+    let order = [(counts[i], seen.keys_view()[i]) for i in 0..counts.len()]
+    order.sort_by({ x, y => if x.0 != y.0 { y.0.cmp(x.0) } else { y.1.cmp(x.1) } })
+    order.truncate(2 * FAR)
+    let places: Map<u64, u64> = Map.with_capacity(order.len())
+    for i in 0..order.len() { places.insert(order[i].1, i) }
+    let n = order.len()
+    let most = n * FAR
+    let out: Vec<Score> = []
+    for p in 0..s.profiles.len() {
+        let far: u64 = 0
+        for i in 0..FAR {
+            far += match places.lookup(s.grams[p * FAR + i]) {
+                .Some(at) => std.num.max(at, i) - std.num.min(at, i),
+                .None => FAR,
+            }
+        }
+        if n < FAR { far -= (FAR - n) * FAR }
+        far = std.num.min(far, FAR * FAR)
+        out.push(Score { lang: s.profiles[p], score: (most - far).to_f64() / most.to_f64() })
+    }
+    (out, n)
+}

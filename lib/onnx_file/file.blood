@@ -1,0 +1,176 @@
+/// An ONNX file is a protobuf message. The tensors stay where they are in the file: what we keep is where each one begins.
+/// So a file of 700 MB is opened in the time that its list of names takes, and only what is read comes into memory.
+namespace onnx_file
+
+/// The file is not what we expect.
+@derive(Show)
+pub struct Wrong { pub what: str }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Float, Half, Int8, Uint8, Int64, Other }
+
+/// `listed` is for the few short tensors that are written as a list of numbers and not as bytes.
+pub struct Tensor { pub name: str, pub kind: Kind, pub dims: Vec<u64>, pub start: u64, pub end: u64, priv listed: Vec<f32> }
+
+/// The tensor `tensor` goes in a node that does `op`.
+@derive(Copy)
+pub struct Use { pub node: u64, pub tensor: u64 }
+
+pub struct Graph { pub tensors: Vec<Tensor>, pub uses: Vec<Use>, pub ops: Vec<str>, priv by_name: Map<str, u64> }
+
+pub fn Tensor.count(t: Tensor) -> u64 {
+    let n: u64 = 1
+    for d in t.dims { n *= d }
+    n
+}
+
+pub fn Tensor.bytes(t: Tensor, file: [u8]) -> [u8] from { file } { file[t.start..t.end] }
+
+pub fn Graph.find(g: Graph, name: str) -> Option<u64> { g.by_name.lookup(name) }
+
+priv fn Graph.named(g: Graph, name: str) -> view Tensor from { g } fails { Wrong } {
+    let Some(i) = g.by_name.lookup(name) else { fail Wrong { what: "the model file has no $name" } }
+    g.tensors[i]
+}
+
+/// The f32 numbers of the tensor `name`.
+pub fn Graph.numbers(g: Graph, file: [u8], name: str) -> Vec<f32> fails { Wrong } {
+    let t = g.named(name)?
+    if !(t.kind is .Float) { fail Wrong { what: "$name is not f32" } }
+    if !t.listed.is_empty() { return t.listed.clone() }
+    let b = t.bytes(file)
+    [std.f32.from_bits(b[i * 4].to_u32() | (b[i * 4 + 1].to_u32() << 8) | (b[i * 4 + 2].to_u32() << 16) | (b[i * 4 + 3].to_u32() << 24)) for i in 0..b.len() / 4]
+}
+
+/// Factor and zero of a tensor of u8 with the name `X_quantized`.
+pub fn Graph.scale_of(g: Graph, file: [u8], name: str) -> (f32, f32) fails { Wrong } {
+    let zero = g.named(name.replace("_quantized", "_zero_point"))?
+    let factor = g.numbers(file, name.replace("_quantized", "_scale"))?
+    if zero.kind is .Uint8 && !zero.listed.is_empty() && !factor.is_empty() { return (factor[0], zero.listed[0]) }
+    if !(zero.kind is .Uint8) || zero.end == zero.start || factor.is_empty() { fail Wrong { what: "the scale of $name cannot be read" } }
+    (factor[0], file[zero.start].to_f32())
+}
+
+priv fn wide(size: u64) -> proto.Options { proto.Options { max_message_bytes: size, max_fields: 100_000_000 } }
+
+priv fn bad(e: proto.Error) -> Wrong { Wrong { what: "the model file cannot be read: $e" } }
+
+pub fn read(file: [u8]) -> Graph fails { Wrong } {
+    let g = Graph { tensors: [], uses: [], ops: [], by_name: Map.new() }
+    let nodes: Vec<Vec<str>> = []
+    try {
+        let top = proto.Reader.new(file, wide(file.len() + 1))?
+        while top.next(file)? is .Some(f) {
+            if f.number() != 7 { continue }
+            let r = top.child(file, f)?
+            while r.next(file)? is .Some(f) {
+                match f.number() {
+                    1 => {
+                        let node = r.child(file, f)?
+                        let inputs: Vec<str> = []
+                        let (op, out) = ("", "")
+                        while node.next(file)? is .Some(f) {
+                            match f.number() {
+                                1 => inputs.push(node.string(file, f)?),
+                                2 => { if out.is_empty() { out = node.string(file, f)? } },
+                                4 => { op = node.string(file, f)? },
+                                // The value of a Constant.
+                                5 => {
+                                    let a = node.child(file, f)?
+                                    while a.next(file)? is .Some(f) {
+                                        if f.number() == 5 {
+                                            let t = tensor(a.child(file, f)?, file)?
+                                            t.name = out.clone()
+                                            g.keep(move t)
+                                        }
+                                    }
+                                },
+                                _ => {},
+                            }
+                        }
+                        g.ops.push(move op)
+                        nodes.push(move inputs)
+                    },
+                    5 => g.keep(tensor(r.child(file, f)?, file)?),
+                    _ => {},
+                }
+            }
+        }
+    } catch { e => fail bad(e) }
+    for i in 0..nodes.len() {
+        for name in nodes[i] { if g.by_name.lookup(name) is .Some(t) { g.uses.push(Use { node: i, tensor: t }) } }
+    }
+    if g.ops.is_empty() { fail Wrong { what: "the model file has no graph" } }
+    g
+}
+
+priv fn Graph.keep(mut g: Graph, move t: Tensor) {
+    let _ = g.by_name.insert(t.name.clone(), g.tensors.len())
+    g.tensors.push(move t)
+}
+
+priv fn tensor(move r: proto.Reader, file: [u8]) -> Tensor fails { proto.Error } {
+    let t = Tensor { name: "", kind: .Other, dims: [], start: 0, end: 0, listed: [] }
+    while r.next(file)? is .Some(f) {
+        match f.number() {
+            1 => { r.read_repeated_uint64(file, f, mut t.dims)? },
+            2 => { t.kind = kind_of(r.int32(file, f)?) },
+            4 => { r.read_repeated_float(file, f, mut t.listed)? },
+            5 => {
+                let whole: Vec<i32> = []
+                r.read_repeated_int32(file, f, mut whole)?
+                for x in whole { t.listed.push(x.to_f32()) }
+            },
+            8 => { t.name = r.string(file, f)? },
+            9 => { let size = r.bytes_view(file, f)?.len(); t.end = f.end(); t.start = t.end - size },
+            _ => {},
+        }
+    }
+    t
+}
+
+priv fn kind_of(n: i32) -> Kind {
+    match n { 1 => .Float, 10 => .Half, 3 => .Int8, 2 => .Uint8, 7 => .Int64, _ => .Other }
+}
+
+priv fn Kind.size(k: Kind) -> u64 { match k { .Float => 4, .Half => 2, .Int8 | .Uint8 => 1, .Int64 => 8, .Other => 0 } }
+
+/// Takes the weights one by one in the order in which the graph uses them, and checks the shape of each.
+pub struct Walk { priv at: u64 = 0 }
+
+pub fn Walk.new() -> Walk { Walk {} }
+
+/// The next weight.
+pub fn Walk.next(mut w: Walk, g: Graph, dims: [u64]) -> view Tensor from { g } fails { Wrong } {
+    while w.at < g.uses.len() {
+        let t = g.uses[w.at].tensor
+        w.at += 1
+        let k = g.tensors[t].kind
+        if !g.is_weight(t) { continue }
+        if g.tensors[t].dims.view_of() != dims { fail Wrong { what: "the weight ${g.tensors[t].name} has the shape ${shown(g.tensors[t].dims)}, not ${shown(dims)}" } }
+        if g.tensors[t].listed.len() != g.tensors[t].count() && g.tensors[t].end - g.tensors[t].start != g.tensors[t].count() * k.size() { fail Wrong { what: "the weight ${g.tensors[t].name} is not whole" } }
+        return g.tensors[t]
+    }
+    fail Wrong { what: "the model file has too few weights: ${shown(dims)} is not there" }
+}
+
+/// Positions, shapes, single numbers and the zero points of i8 (always 0) are not weights, and what turns the
+/// positions we work out ourselves.
+priv fn Graph.is_weight(g: Graph, t: u64) -> bool {
+    !(g.tensors[t].kind is .Int64 | .Other) && g.tensors[t].count() > 1 && g.tensors[t].dims.len() <= 2 && !g.tensors[t].name.ends_with("_zero_point") && !g.tensors[t].name.contains("rotary_emb")
+}
+
+/// How many rows the table of words has: the first weight, which is `wide` numbers across.
+pub fn Graph.table_rows(g: Graph, wide: u64) -> u64 fails { Wrong } {
+    for u in g.uses { if g.is_weight(u.tensor) && g.tensors[u.tensor].dims.len() == 2 && g.tensors[u.tensor].dims[1] == wide { return g.tensors[u.tensor].dims[0] } }
+    fail Wrong { what: "the model file has no table of words that is $wide wide" }
+}
+
+pub fn Walk.done(w: Walk, g: Graph) -> bool {
+    for i in w.at..g.uses.len() {
+        if g.is_weight(g.uses[i].tensor) { return false }
+    }
+    true
+}
+
+pub fn shown(dims: [u64]) -> str { "[${std.text.join([std.text.show(d) for d in dims], ", ")}]" }

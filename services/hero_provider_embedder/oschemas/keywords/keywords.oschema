@@ -1,0 +1,26 @@
+# hero_provider_embedder.keywords — KeyBERT-style salient keyphrase extraction
+
+KeywordsRequest = {
+  text:      str
+  top_k:     u32  # 0=10
+  ngram_max: u32  # max words/phrase (cap 5); 0=2
+  diversity: f32  # MMR [0, 1]; 0.0=pure relevance
+  quality?:  u8   # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+ScoredKeyword = {
+  keyword: str  # lowercased
+  score:   f32  # cosine similarity [0, 1]
+}
+
+KeywordsResult = {
+  keywords: [ScoredKeyword]  # best-first; len <= top_k
+  model:    str
+}
+
+service KeywordsService {
+  version:     "0.6.0"
+  description: "Embedding-based salient keyphrase extraction (KeyBERT-style with MMR diversity)."
+
+  keywords(request: KeywordsRequest) -> KeywordsResult
+}

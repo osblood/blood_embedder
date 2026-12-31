@@ -1,0 +1,67 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "embed"
+summary = "Stateless OpenAI-compatible BGE embeddings + reranking over JSON-RPC."
+source_hash = "sha256:684147acf291a96f2430fdf8260eda935780df64bcc1961f04abe10f6c4332a1"
+
+purposes = [
+  "Vectorize my product descriptions and rank them by relevance to a search term",
+  "Reorder my support tickets by how well they match the customer's issue description",
+  "Prepare my news articles for semantic search and sort them by relevance to a breaking story",
+  "Turn my FAQ entries into vectors and find the best answers for a user question",
+  "What's the process to turn my customer feedback into vectors and then find the most similar complaints?",
+  "Get both embeddings and relevance scores for my legal case files to find similar precedents",
+  "How can I encode my research papers and retrieve the most relevant ones for a given topic?",
+  "My embedding vectors are huge; I also need to rerank results without storing full vectors",
+  "My current search returns poor matches; I need better vectorization and reranking for my product catalog",
+  "Long contract documents need embedding and ranking by relevance to a negotiation point",
+  "Vectorize my email threads and find the most relevant ones to a specific topic",
+  "Find the top matches for my query by first embedding the documents and then reranking them",
+  "Turn my sentences into vectors and then order them by similarity to a target sentence",
+  "Identify the best document for my question using vector search and relevance scoring",
+  "Compute embeddings and rerank for query",
+  "Create embeddings for my dataset and then rank the top results for a specific query",
+  "Use embeddings to rerank product descriptions for 'summer sale'",
+  "For SKU-12345, embed the product specs and find the best matching customer inquiry",
+  "Apply vectorization and relevance ranking to the new batch of user reviews",
+  "Start a batch job to embed and rank the latest support tickets against common issues",
+]
+
+[[method]]
+name    = "embed"
+summary = ""
+purposes = [
+  "Compute vectors for my customer queries with high accuracy",
+  "Short description vectors don't capture the true meaning",
+]
+
+[[method]]
+name    = "embed_packed"
+summary = "Smallest form, to store or send many vectors"
+purposes = [
+  "Pack my document vectors into a smaller size for faster transfer",
+  "How do I get embeddings in a packed format?",
+  "My embedding storage is too large",
+  "What's the most space-saving format for my embedding vectors?",
+  "Reduce the size of my product vectors by using low-bit encoding",
+]
+
+[[method]]
+name    = "embed_long"
+summary = "8192 ctx"
+purposes = [
+  "Generate long-context embeddings for this document",
+  "How do I embed a text longer than 512 tokens?",
+  "My long text gets truncated when embedding",
+  "Encode a lengthy legal document with a specific token limit",
+]
+
+[[method]]
+name    = "rerank"
+summary = "Best-first"
+purposes = [
+  "Score these documents by relevance to the query",
+  "How do I get relevance scores for a set of documents?",
+]

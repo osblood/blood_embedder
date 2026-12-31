@@ -1,0 +1,84 @@
+# hero_provider_embedder.embed — stateless text embeddings, long-ctx, reranking
+
+# int8: reconstruct as value * scale / 127; fp32: direct floats
+EmbeddingVector = {
+  values:    [f32]
+  precision: str    # "int8" | "fp32"
+  scale?:    f32    # present iff precision="int8"
+}
+
+EmbedResult = {
+  embeddings: [EmbeddingVector]
+  precision:  str                # "int8" | "fp32"
+  dimensions: u32
+  quality:    u32                # 1..6
+  model:      str                # e.g. "bge-small-q1"
+  truncated?: u32                # texts longer than the model's token limit; only their start is in the vector
+}
+
+EmbedRequest = {
+  texts:    [str]
+  quality?: u8     # 1..6 (5=multilingual, 6=light multilingual); ?=6
+}
+
+PackedRequest = {
+  texts:       [str]
+  quality?:    u8     # 1..6; ?=6
+  format:      str    # "int8" | "int4" | "int2" | "bit"; ""="int4"
+  dimensions?: u32    # first n numbers, multiple of 8; only quality=6 is trained for it; ?=all
+}
+
+# Vectors one after another, no header. Only the direction is kept: scale to length 1 after reading
+PackedResult = {
+  data:             str  # base64; vector i at i * bytes_per_vector
+  format:           str  # low bits first. int8: signed; int4: signed -7..7; int2: 0..3 = -3,-1,1,3; bit: 1=positive
+  dimensions:       u32
+  bytes_per_vector: u32
+  count:            u32
+  quality:          u32  # compare only with vectors of the same quality
+  model:            str
+}
+
+# ModernBERT embedder_long (8192 ctx, single checkpoint)
+EmbedLongRequest = {
+  texts:      [str]
+  max_length: u32    # <= 8192 tokens; 0=model max
+  chunking:   str    # "truncate" | "mean" (mean-pool windows); ""="truncate"
+}
+
+EmbedLongResult = {
+  embeddings: [EmbeddingVector]
+  precision:  str                # "fp32"
+  dimensions: u32
+  model:      str                # "modernbert-embed-long"
+}
+
+RerankDoc = {
+  id:   str
+  text: str
+}
+
+RerankRequest = {
+  query:  str
+  docs:   [RerankDoc]
+  top_k?: u32          # ?=10
+}
+
+RankedDoc = {
+  id:    str
+  score: f32  # higher=more relevant
+}
+
+RerankResult = {
+  results: [RankedDoc]  # best-first; len <= top_k
+}
+
+service EmbedService {
+  version:     "0.6.0"
+  description: "Stateless OpenAI-compatible BGE embeddings + reranking over JSON-RPC."
+
+  embed(request: EmbedRequest)          -> EmbedResult
+  embed_packed(request: PackedRequest)  -> PackedResult     # smallest form, to store or send many vectors
+  embed_long(request: EmbedLongRequest) -> EmbedLongResult  # 8192 ctx; gated on model presence
+  rerank(request: RerankRequest)        -> RerankResult     # best-first
+}

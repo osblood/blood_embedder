@@ -1,0 +1,27 @@
+namespace language
+
+test "the usual languages are told apart" {
+    let all: Vec<(str, str)> = [
+        ("en", "The weather is nice today and we are going for a walk in the park with the children."),
+        ("nl", "De quick bruine vos springt over de luie hond, en daarna gaat hij zijn eten zoeken bij het huis van de boer."),
+        ("fr", "Il fait beau aujourd'hui et nous allons nous promener dans le parc avec les enfants."),
+        ("de", "Das Wetter ist heute schön und wir gehen mit den Kindern im Park spazieren."),
+        ("ru", "Сегодня хорошая погода, и мы идём гулять с детьми в парк."),
+        ("uk", "Сьогодні гарна погода, і ми йдемо гуляти з дітьми в парк."),
+        ("ar", "الطقس جميل اليوم وسنذهب للتنزه في الحديقة مع الأطفال"),
+        ("zh", "今天天气很好，我们带孩子去公园散步。"),
+        ("ja", "今日は天気がいいので、子供たちと公園を散歩します。"),
+        ("ko", "오늘은 날씨가 좋아서 아이들과 공원에 산책하러 갑니다."),
+        ("el", "Ο καιρός είναι καλός σήμερα και πάμε βόλτα στο πάρκο."),
+    ]
+    for (code, text) in all { assert language.detect(text, 3)[0].code == code }
+}
+
+test "there are other candidates, and none for a text without letters" {
+    assert language.detect("请提醒我", 2)[2].code == "ja"
+    let all = language.detect("Het weer is vandaag mooi en wij gaan wandelen.", 3)
+    assert all.len() == 4
+    assert all[1].code != all[0].code && all[2].code != all[1].code
+    assert language.detect("12 + 30 = 42 !", 3).is_empty()
+    assert language.detect("", 3).is_empty()
+}

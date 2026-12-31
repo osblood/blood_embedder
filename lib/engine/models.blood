@@ -1,0 +1,70 @@
+/// The ten models, and what there is to know about each.
+namespace engine
+
+/// The places of the models in `all_models`. The six embedders are at their quality level, less one.
+pub const LONG: u64 = 6
+pub const RERANKER: u64 = 7
+pub const NAMES: u64 = 8
+pub const PRIVATE: u64 = 9
+pub const EMBEDDERS: u64 = 6
+/// The quality level when a caller names none.
+pub const DEFAULT_LEVEL: u64 = 6
+
+/// How the rows of the tokens become one vector.
+@derive(Copy, Eq)
+pub enum Pool {
+    /// The row of the first token, as it is.
+    First
+    /// The same, made of length 1.
+    FirstUnit
+    /// The mean of all rows, made of length 1.
+    MeanUnit
+}
+
+pub struct Model {
+    pub id: str
+    /// As `mem_info` names it.
+    pub label: str
+    pub folder: str
+    pub file: str
+    pub family: encoder.Family
+    pub plan: encoder.Plan
+    /// Longer texts are cut.
+    pub longest: u64
+    pub pool: Pool
+    /// What comes after the layers.
+    pub heads: Vec<u64> = []
+    /// `embed` answers with numbers of 8 bits.
+    pub small_answer: bool = false
+}
+
+priv fn bert(wide: u64, curve: encoder.Curve) -> encoder.Plan {
+    encoder.Plan { layers: 12, wide, heads: 12, inner: wide * 4, norm_first: false, curve, tiny: 0.000000000001, longest: 512 }
+}
+
+priv fn gte() -> encoder.Plan {
+    encoder.Plan { layers: 12, wide: 768, heads: 12, inner: 6144, norm_first: false, curve: .GatedLast, tiny: 0.000000000001, longest: 1024 }
+}
+
+priv fn modern(layers: u64, wide: u64, heads: u64, longest: u64) -> encoder.Plan {
+    encoder.Plan { layers, wide, heads, inner: 2304, norm_first: true, curve: .GatedFirst, tiny: 0.00001, near: 64, longest }
+}
+
+pub fn all_models() -> Vec<Model> {
+    [
+        Model { id: "bge-small-q1", label: "Q1 Fast (bge-small)", folder: "bge-small", file: "model.int8.onnx", family: .BertHalf, plan: bert(384, .FastGelu), longest: 128, pool: .First, small_answer: true },
+        Model { id: "bge-small-q2", label: "Q2 Balanced (bge-small)", folder: "bge-small", file: "model.onnx", family: .Bert, plan: bert(384, .Gelu), longest: 256, pool: .First },
+        Model { id: "bge-base-q3", label: "Q3 Quality (bge-base)", folder: "bge-base", file: "model.int8.onnx", family: .BertHalf, plan: bert(768, .FastGelu), longest: 256, pool: .First, small_answer: true },
+        Model { id: "bge-base-q4", label: "Q4 Best (bge-base)", folder: "bge-base", file: "model.onnx", family: .Bert, plan: bert(768, .Gelu), longest: 512, pool: .First },
+        Model { id: "gte-multilingual-base", label: "Q5 Multilingual (gte-multilingual-base)", folder: "gte-multilingual-base", file: "model_int8.onnx", family: .GteSmall, plan: gte(), longest: 1024, pool: .FirstUnit },
+        Model { id: "bekko-a8m", label: "Q6 Light (bekko-embedding-v1-a8m)", folder: "bekko-embedding-v1-a8m", file: "model.onnx", family: .ModernSmall, plan: modern(4, 384, 6, 1024), longest: 1024, pool: .MeanUnit },
+        Model { id: "modernbert-embed-long", label: "long-context ModernBERT", folder: "modernbert-embed-long", file: "model.onnx", family: .Modern, plan: modern(22, 768, 12, 8192), longest: 8192, pool: .MeanUnit },
+        Model { id: "gte-multilingual-reranker-base", label: "reranker gte-multilingual-reranker-base", folder: "gte-multilingual-reranker-base", file: "model_int8.onnx", family: .GteSmall, plan: gte(), longest: 1024, pool: .First, heads: [768, 1] },
+        Model { id: "bert-base-ner", label: "NER bert-base-NER", folder: "bert-base-ner", file: "model.onnx", family: .Bert, plan: bert(768, .Gelu), longest: 512, pool: .First, heads: [9] },
+        Model {
+            id: "deberta-ai4privacy", label: "PII deberta-ai4privacy", folder: "deberta-pii", file: "model.onnx", family: .Deberta,
+            plan: encoder.Plan { layers: 12, wide: 768, heads: 12, inner: 3072, norm_first: false, curve: .Gelu, tiny: 0.0000001, longest: 512, distances: true },
+            longest: 512, pool: .First, heads: [111],
+        },
+    ]
+}

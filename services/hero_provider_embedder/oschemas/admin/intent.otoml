@@ -1,0 +1,96 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_provider_embedder"
+domain  = "admin"
+summary = "Operational surface for hero_provider_embedder — health, status, model listing, memory and ORT info."
+source_hash = "sha256:e066c563efdb57977c9b9c96ed8f9065c18abf18edf7cc1e6d61b1b3f2ba581c"
+
+purposes = [
+  "Check the health of the embedder service",
+  "What is the RSS memory of the embedder process?",
+  "List all models available in the embedder",
+  "I need to check the ORT version for the embedder compliance report",
+  "Are all embedder models loaded?",
+  "Can I see the current status of the embedder?",
+  "Which models are loaded right now?",
+  "The embedder health endpoint returns an error",
+  "The model list is empty after startup",
+  "Why is the Q3 model using so much memory?",
+  "How can I check if the embedder service is healthy?",
+  "I want to know the memory footprint of the models",
+  "Show the download progress of embedder models",
+  "Show me what models you have",
+  "health of embedder?",
+  "mem stats for provider",
+  "Check health of hero_provider_embedder v0.6.0",
+  "List models after the last restart",
+  "Keep checking until the embedder finishes loading models",
+  "Get ORT info from the admin API",
+]
+
+[[method]]
+name    = "health"
+summary = ""
+purposes = [
+  "Is the embedder service alive?",
+  "The embedder seems down, confirm it's working",
+  "Check if the embedder is responding",
+  "I need to confirm the embedder is operational",
+  "Run a quick check on the embedder",
+]
+
+[[method]]
+name    = "system_ping"
+summary = "Alias of health"
+purposes = [
+  "Ping the embedder service",
+  "The embedder service is not responding to health checks",
+  "I cannot reach the embedder service",
+  "Can you confirm the embedder service is reachable?",
+  "Run a connectivity test to the embedder service",
+]
+
+[[method]]
+name    = "models_list"
+summary = ""
+purposes = [
+  "List all models in the embedder",
+  "Which models are available for embedding?",
+  "I see an empty model list after the update",
+  "Retrieve the embedder model catalog",
+  "Get model list from hero_provider_embedder after update",
+]
+
+[[method]]
+name    = "status"
+summary = ""
+purposes = [
+  "How far along is the embedder model download?",
+  "Show the download progress of the embedder models",
+  "Model loading in the embedder has stalled",
+  "Tell me if the embedder has finished loading models",
+  "The embedder must have all models loaded before I can proceed",
+]
+
+[[method]]
+name    = "mem_info"
+summary = ""
+purposes = [
+  "Show the memory usage of the embedder",
+  "The embedder process memory is higher than expected",
+  "My monitoring shows the embedder process is leaking memory",
+  "I want to monitor the memory footprint of models",
+  "Get memory info from hero_provider_embedder admin",
+]
+
+[[method]]
+name    = "ort_info"
+summary = ""
+purposes = [
+  "Get the ONNX Runtime version",
+  "Is ONNX Runtime installed for the embedder?",
+  "ORT library is missing in the provider",
+  "I need to verify ORT installation",
+  "The ORT library version in the embedder is incompatible",
+]

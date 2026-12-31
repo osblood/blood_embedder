@@ -1,0 +1,179 @@
+/// Products of matrices of f32.
+///
+/// The right matrix is laid out in panels of 16 columns, so that the inner loop reads it from front to back. The inner
+/// loop holds 6 rows of the answer in 12 registers. A panel is used in pieces of `DEEP` rows, which stay in the first cache.
+namespace tensor
+
+const WIDE: u64 = 16
+const DEEP: u64 = 384
+
+/// The right side of a product, `rows` x `cols`.
+pub struct Panels { priv data: Vec<f32>, pub rows: u64 = 0, pub cols: u64 = 0 }
+
+pub fn Panels.empty() -> Panels { Panels { data: [] } }
+
+pub fn Panels.bytes(p: Panels) -> u64 { p.data.len() * 4 }
+
+/// Makes room for another matrix. The old numbers stay where nothing new is written.
+priv fn Panels.shape(mut p: Panels, rows: u64, cols: u64) {
+    p.rows = rows
+    p.cols = cols
+    let size = rows * ((cols + WIDE - 1) / WIDE) * WIDE
+    if p.data.len() < size { p.data = Vec.filled(size, 0.0) }
+}
+
+/// Numbers of a file, little end first.
+pub fn floats(file: [u8]) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled(file.len() / 4, 0.0)
+    floats_into(file, mut v)
+    v
+}
+
+pub fn floats_into(file: [u8], mut v: [f32]) requires file.len() == v.len() * 4 {
+    let n = v.len()
+    let i: u64 = 0
+    while i + 8 <= n { std.simd.f32x8.store_slice(std.simd.f32x8.load(file, i * 4), mut v, i); i += 8 }
+    while i < n { v[i] = std.f32.from_bits(word(file, i * 4)); i += 1 }
+}
+
+/// f16 numbers of a file, little end first.
+pub fn halves(file: [u8]) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled(file.len() / 2, 0.0)
+    halves_into(file, mut v)
+    v
+}
+
+pub fn halves_into(file: [u8], mut v: [f32]) requires file.len() == v.len() * 2 {
+    let n = v.len()
+    let i: u64 = 0
+    while i + 8 <= n { std.simd.f32x8.store_slice(std.simd.f16x8.to_f32(std.simd.f16x8.load(file, i * 2)), mut v, i); i += 8 }
+    while i < n { v[i] = std.f16.from_bits(file[i * 2].to_u16() | (file[i * 2 + 1].to_u16() << 8)).to_f32(); i += 1 }
+}
+
+@inline(always)
+priv fn word(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+
+pub fn Panels.of(numbers: [f32], rows: u64, cols: u64) -> Panels requires numbers.len() == rows * cols {
+    let p = Panels.empty()
+    p.fill(numbers, 0, cols, rows, cols)
+    p
+}
+
+/// `src` has its rows `stride` apart.
+pub fn Panels.fill(mut p: Panels, src: [f32], at: u64, stride: u64, rows: u64, cols: u64) {
+    p.shape(rows, cols)
+    let c: u64 = 0
+    while c + WIDE <= cols {
+        let to = c * rows
+        for r in 0..rows {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(src, at + r * stride + c), mut p.data, to + r * WIDE)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(src, at + r * stride + c + 8), mut p.data, to + r * WIDE + 8)
+        }
+        c += WIDE
+    }
+    if c < cols {
+        let to = c * rows
+        for r in 0..rows { for k in 0..WIDE { p.data[to + r * WIDE + k] = if c + k < cols { src[at + r * stride + c + k] } else { 0.0 } } }
+    }
+}
+
+/// The rows of `src`, `stride` apart, become the columns.
+pub fn Panels.fill_turned(mut p: Panels, src: [f32], at: u64, stride: u64, rows: u64, cols: u64) {
+    p.shape(rows, cols)
+    let c: u64 = 0
+    while c < cols {
+        let to = c * rows
+        for k in 0..WIDE {
+            if c + k < cols {
+                let from_ = at + (c + k) * stride
+                for r in 0..rows { p.data[to + r * WIDE + k] = src[from_ + r] }
+            } else { for r in 0..rows { p.data[to + r * WIDE + k] = 0.0 } }
+        }
+        c += WIDE
+    }
+}
+
+/// c = a * b. `a` has `n` rows of b.rows numbers, `lda` apart; `c` has `n` rows of b.cols numbers, `ldc` apart.
+/// Only the columns `first`..`last` are made, rounded outwards to 16, and of the sums only the terms `begin`..`end`.
+@overflow(wrap)
+pub fn product_part(a: [f32], a0: u64, lda: u64, n: u64, b: Panels, begin: u64, end: u64, mut c: [f32], c0: u64, ldc: u64, first: u64, last: u64)
+    requires n == 0 || (a0 + (n - 1) * lda + end <= a.len() && c0 + (n - 1) * ldc + b.cols <= c.len() && last <= b.cols && end <= b.rows)
+{
+    work(a, a0, lda, n, b, begin, end, mut c, c0, ldc, first, last)
+}
+
+/// Only the columns `first`..`last`, with nothing between the rows. `first` is a multiple of 16.
+pub fn product_columns(a: [f32], b: Panels, first: u64, last: u64) -> Vec<f32> requires first % 16 == 0 && first < last && last <= b.cols {
+    let n = a.len() / b.rows
+    let wide = last - first
+    // The columns before `first` are not there: the answer begins that much earlier, for the numbers that `work` counts with.
+    let own: Vec<f32> = Vec.filled(n * wide, 0.0)
+    work(a, 0, b.rows, n, b, 0, b.rows, mut own, 0u64.wrapping_sub(first), wide, first, last)
+    own
+}
+
+@overflow(wrap)
+priv fn work(a: [f32], a0: u64, lda: u64, n: u64, b: Panels, begin: u64, end: u64, mut c: [f32], c0: u64, ldc: u64, first: u64, last: u64) {
+    let deep = begin
+    let room: Vec<f32> = []
+    let sixes = n / 6 * 6
+    let start = first / WIDE * WIDE
+    // Behind this column there is no whole panel.
+    let whole = std.num.min(b.cols / WIDE * WIDE, (last + WIDE - 1) / WIDE * WIDE)
+    let apart = b.rows * WIDE
+    while deep < end {
+        let k = std.num.min(DEEP, end - deep)
+        let more = deep > begin
+        let col = start
+        while col < whole {
+            let i: u64 = 0
+            while i < sixes { kernel_6x1(k, a, a0 + i * lda + deep, lda, b.data, col * b.rows + deep * WIDE, 0, mut c, c0 + i * ldc + col, ldc, more); i += 6 }
+            col += WIDE
+        }
+        let i = sixes
+        while i < n {
+            let left = n - i
+            let rows: u64 = if left >= 4 { 4 } else { left }
+            few_rows(rows, k, a, a0 + i * lda + deep, lda, b, deep, mut c, c0 + i * ldc, ldc, start, whole, more)
+            i += rows
+        }
+        if last > whole {
+            // The last columns go by a small matrix of the full width.
+            if room.is_empty() { room = Vec.filled(WIDE, 0.0) }
+            for i in 0..n {
+                kernel_1x1(k, a, a0 + i * lda + deep, lda, b.data, whole * b.rows + deep * WIDE, 0, mut room, 0, WIDE, false)
+                for q in 0..last - whole {
+                    let to = c0 + i * ldc + whole + q
+                    c[to] = if more { c[to] + room[q] } else { room[q] }
+                }
+            }
+        }
+        deep += k
+    }
+}
+
+/// Fewer than six rows: more panels at once, or the sums would wait for each other.
+@overflow(wrap)
+priv fn few_rows(rows: u64, k: u64, a: [f32], a0: u64, lda: u64, b: Panels, deep: u64, mut c: [f32], c0: u64, ldc: u64, start: u64, whole: u64, more: bool) {
+    let apart = b.rows * WIDE
+    let many: u64 = if rows == 4 { 1 } else { 6 / rows }
+    let col = start
+    while col + many * WIDE <= whole {
+        let at = col * b.rows + deep * WIDE
+        match rows {
+            4 => kernel_4x1(k, a, a0, lda, b.data, at, apart, mut c, c0 + col, ldc, more),
+            3 => kernel_3x2(k, a, a0, lda, b.data, at, apart, mut c, c0 + col, ldc, more),
+            2 => kernel_2x3(k, a, a0, lda, b.data, at, apart, mut c, c0 + col, ldc, more),
+            _ => kernel_1x6(k, a, a0, lda, b.data, at, apart, mut c, c0 + col, ldc, more),
+        }
+        col += many * WIDE
+    }
+    while col < whole {
+        for r in 0..rows { kernel_1x1(k, a, a0 + r * lda, lda, b.data, col * b.rows + deep * WIDE, 0, mut c, c0 + r * ldc + col, ldc, more) }
+        col += WIDE
+    }
+}
+
+pub fn product(a: [f32], b: Panels, mut c: [f32]) requires b.rows > 0 && a.len() / b.rows * b.cols == c.len() {
+    product_part(a, 0, b.rows, a.len() / b.rows, b, 0, b.rows, mut c, 0, b.cols, 0, b.cols)
+}

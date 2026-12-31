@@ -1,0 +1,81 @@
+namespace tensor
+
+priv fn numbers(n: u64, seed: u64) -> Vec<f32> {
+    let x = seed * 7919 + 12345
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { x = (x * 1103515245 + 12345) % 2147483648; v.push((x % 20001).to_f32() / 10000.0 - 1.0) }
+    v
+}
+
+test "a product is the sum of the products" (seed: u64) {
+    let sizes: Vec<(u64, u64, u64)> = [(1, 1, 1), (6, 16, 16), (7, 5, 17), (13, 400, 33), (5, 390, 48), (2, 3, 15)]
+    for (n, k, m) in sizes {
+        let (a, b) = (numbers(n * k, seed), numbers(k * m, seed + 9))
+        let p = Panels.empty()
+        p.fill(b, 0, m, k, m)
+        let turned: Vec<f32> = [b[(i % k) * m + i / k] for i in 0..k * m]
+        let q = Panels.empty()
+        q.fill_turned(turned, 0, k, k, m)
+        let (c, d): (Vec<f32>, Vec<f32>) = (Vec.filled(n * m, 9.0), Vec.filled(n * m, 9.0))
+        product(a, p, mut c)
+        product(a, q, mut d)
+        assert c == d
+        for i in 0..n { for j in 0..m {
+            let want: f64 = 0.0
+            for t in 0..k { want += a[i * k + t].to_f64() * b[t * m + j].to_f64() }
+            assert std.f64.abs(want - c[i * m + j].to_f64()) < 0.0001
+        } }
+    }
+}
+
+test "the curves are those of the scalar functions" {
+    let x: Vec<f32> = [(i.to_f32() - 1500.0) / 150.0 for i in 0..3003]
+    let g = x.clone()
+    gelu(mut g)
+    let t = x.clone()
+    tanh(mut t)
+    for i in 0..x.len() {
+        let want = 0.5 * x[i].to_f64() * (1.0 + std.f64.erf(x[i].to_f64() / 1.4142135623730951))
+        assert std.f64.abs(g[i].to_f64() - want) < 0.000001
+        assert std.f64.abs(t[i].to_f64() - std.f64.tanh(x[i].to_f64())) < 0.0000005
+    }
+}
+
+test "softmax gives shares" {
+    let x = numbers(37, 3)
+    let sum: f64 = 0.0
+    for v in x { sum += std.f64.exp(v.to_f64()) }
+    let y = x.clone()
+    softmax(mut y)
+    for i in 0..x.len() { assert std.f64.abs(y[i].to_f64() - std.f64.exp(x[i].to_f64()) / sum) < 0.0000002 }
+}
+
+test "layer norm" {
+    let x = numbers(21, 4)
+    let w = numbers(21, 5)
+    let y = x.clone()
+    layer_norm(mut y, w, [], 0.00001)
+    let mean: f64 = 0.0
+    for v in x { mean += v.to_f64() / 21.0 }
+    let spread: f64 = 0.0
+    for v in x { spread += (v.to_f64() - mean) * (v.to_f64() - mean) / 21.0 }
+    for i in 0..21 { assert std.f64.abs(y[i].to_f64() - (x[i].to_f64() - mean) / std.f64.sqrt(spread + 0.00001) * w[i].to_f64()) < 0.000002 }
+}
+
+test "a product with 8 bits is that with the rounded numbers" (seed: u64) {
+    let sizes: Vec<(u64, u64, u64)> = [(1, 6, 1), (1, 32, 96), (2, 7, 48), (3, 64, 33), (6, 16, 16), (11, 48, 130), (31, 70, 90)]
+    for (n, k, m) in sizes {
+        let x = numbers(n * k, seed)
+        let w: Vec<u8> = [((v * 127.0).to_i32()).to_u8() for v in numbers(k * m, seed + 1)]
+        let f = [std.f32.abs(v) + 0.1 for v in numbers(m, seed + 2)]
+        let s = scale_of(x)
+        let y = provide { Quick } { small_columns(x, s, SmallPanels.of(w, f, k, m, false), 0, m) }
+        if has_quick() { assert y == provide { Quick } { small_columns(x, s, SmallPanels.of(w, f, k, m, true), 0, m) } }
+        for i in 0..n { for j in 0..m {
+            let sum: i64 = 0
+            for t in 0..k { sum += std.f32.clamp(std.f32.round_ties_even(x[i * k + t] / s.factor), 0.0 - s.zero, 255.0 - s.zero).to_i64() * w[t * m + j].to_i8().to_i64() }
+            let want = sum.to_f32() * f[j] * s.factor
+            assert std.f32.abs(y[i * m + j] - want) <= std.f32.abs(want) * 0.000001
+        } }
+    }
+}

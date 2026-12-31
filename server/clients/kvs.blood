@@ -1,0 +1,77 @@
+/// The calls to hero_db that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace embedder.hero_db
+
+/// ── database ──────────────────────────────────────────────────────────────────
+/// input of database_create
+@derive(rpcbin.Wire, std.Json)
+pub struct DatabaseCreateReq {
+    /// ?=auto
+    pub db: std.Option<u32> = .None,
+    /// legacy; must be empty/absent
+    pub encryption_key: std.Option<str> = .None,
+    /// false or ?=unencrypted while at-rest encryption is off (hero_db#194); true is refused then
+    pub encrypted: std.Option<bool> = .None,
+}
+
+/// all field/value pairs of a hash
+@derive(rpcbin.Wire, std.Json)
+pub struct HashAllResult {
+    pub fields: std.Map<str, str> = std.Map.new(),
+}
+
+/// input of redis_expire
+@derive(rpcbin.Wire, std.Json)
+pub struct RedisExpireReq {
+    pub key: str,
+    pub seconds: u64 = 0,
+    pub db: u32 = 0,
+}
+
+/// input of redis_hincrby
+@derive(rpcbin.Wire, std.Json)
+pub struct RedisHIncrByReq {
+    pub key: str,
+    pub field: str = "",
+    pub increment: i64 = 0,
+    pub db: u32 = 0,
+}
+
+/// addresses one key in one database; used by many single-key commands
+@derive(rpcbin.Wire, std.Json)
+pub struct RedisKeyReq {
+    pub key: str,
+    pub db: u32 = 0,
+}
+
+/// ── stream ────────────────────────────────────────────────────────────────────
+/// input of stream_add
+@derive(rpcbin.Wire, std.Json)
+pub struct StreamAddReq {
+    pub key: str,
+    pub fields: std.Map<str, str> = std.Map.new(),
+    /// ?=auto ("*")
+    pub entry_id: std.Option<str> = .None,
+    pub db: u32 = 0,
+}
+
+/// input of stream_trim
+@derive(rpcbin.Wire, std.Json)
+pub struct StreamTrimReq {
+    pub key: str,
+    pub maxlen: u64 = 0,
+    pub db: u32 = 0,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "kvs")
+pub shareable service KvsCalls {
+    fn database_create(req: DatabaseCreateReq) -> u32 fails { rpcbin.Fault }
+    fn stream_add(req: StreamAddReq) -> str fails { rpcbin.Fault }
+    fn stream_trim(req: StreamTrimReq) -> i64 fails { rpcbin.Fault }
+    fn redis_hincrby(req: RedisHIncrByReq) -> i64 fails { rpcbin.Fault }
+    fn redis_expire(req: RedisExpireReq) -> bool fails { rpcbin.Fault }
+    fn redis_hgetall(req: RedisKeyReq) -> HashAllResult fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_db`: a test holds ours against it.
+pub const IDS: [(str, str, str); 6] = [("kvs", "database_create", "76b9df5fede2e43a"), ("kvs", "stream_add", "709432477b43d344"), ("kvs", "stream_trim", "150c4e6cc5c95fa3"), ("kvs", "redis_hincrby", "1cfdaf00417f695e"), ("kvs", "redis_expire", "c1aa32172a2268e9"), ("kvs", "redis_hgetall", "b82b792074a9fe0d")]

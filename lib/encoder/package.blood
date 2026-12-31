@@ -1,0 +1,8 @@
+/// The text models: from token ids to one row of numbers for each token.
+Package {
+    name: "encoder"
+    deps: [
+        Dep { name: "tensor", source: .Path { path: "../tensor" }, allow_ffi: true },
+        Dep { name: "onnx_file", source: .Path { path: "../onnx_file" } },
+    ]
+}

@@ -1,0 +1,211 @@
+/// The curves of a text model for 8 numbers at a time: exp, erf, tanh, gelu, and softmax.
+///
+/// The numbers of the polynomials come from scripts/fit.py. The largest errors in f32: exp 1e-7 of the value,
+/// erf 8e-8.
+namespace tensor
+
+
+@inline(always)
+priv fn s(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+/// e^x. What is below -87.3 gives about 1e-38, what is above 88 the value of 88.
+@inline(always)
+@overflow(wrap)
+pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.max(std.simd.f32x8.min(x, s(88.0)), s(-87.3))
+    // Adding this number leaves the nearest whole number in the low bits.
+    let magic = s(12582912.0)
+    let shifted = std.simd.f32x8.fma(x, s(1.4426950408889634), magic)
+    let n = shifted - magic
+    let r = std.simd.f32x8.fma(n, s(-0.693359375), x)
+    let r = std.simd.f32x8.fma(n, s(2.12194440e-4), r)
+    let p = s(0.0013748822966590524)
+    p = std.simd.f32x8.fma(p, r, s(0.008369628340005875))
+    p = std.simd.f32x8.fma(p, r, s(0.04166964441537857))
+    p = std.simd.f32x8.fma(p, r, s(0.16666512191295624))
+    p = std.simd.f32x8.fma(p, r, s(0.49999988079071045))
+    p = std.simd.f32x8.fma(p, r, s(1.0))
+    p = std.simd.f32x8.fma(p, r, s(1.0))
+    p * power_of_two(std.simd.f32x8.to_i32(n))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn power_of_two(n: simd<i32, 8>) -> simd<f32, 8> {
+    let bits = (n + std.simd.i32x8.splat(127)) << std.simd.i32x8.splat(23)
+    let room: [u8; 32] = std.simd.u8x32.to_array(std.simd.u8x32.splat(0))
+    std.simd.i32x8.store(bits, mut room, 0)
+    std.simd.f32x8.load(room, 0)
+}
+
+@inline(always)
+pub fn erf8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let a = std.simd.f32x8.min(std.simd.f32x8.abs(x), s(4.0))
+    let q = a * a
+    let p = s(-9.728410077514127e-06)
+    p = std.simd.f32x8.fma(p, q, s(0.00011288175301160663))
+    p = std.simd.f32x8.fma(p, q, s(-0.000848726776894182))
+    p = std.simd.f32x8.fma(p, q, s(0.005221261642873287))
+    p = std.simd.f32x8.fma(p, q, s(-0.0268655177205801))
+    p = std.simd.f32x8.fma(p, q, s(0.11283784359693527))
+    p = std.simd.f32x8.fma(p, q, s(-0.37612637877464294))
+    p = std.simd.f32x8.fma(p, q, s(0.12837916612625122))
+    let small = std.simd.f32x8.fma(p, a, a)
+    let e = s(3.8777065469730587e-07)
+    e = std.simd.f32x8.fma(e, a, s(-2.722088720474858e-05))
+    e = std.simd.f32x8.fma(e, a, s(0.0004751997475977987))
+    e = std.simd.f32x8.fma(e, a, s(-0.004320641979575157))
+    e = std.simd.f32x8.fma(e, a, s(0.025452157482504845))
+    e = std.simd.f32x8.fma(e, a, s(-0.10874038189649582))
+    e = std.simd.f32x8.fma(e, a, s(-0.6329593658447266))
+    e = std.simd.f32x8.fma(e, a, s(-1.1296968460083008))
+    e = std.simd.f32x8.fma(e, a, s(0.00021116554853506386))
+    let large = s(1.0) - exp8(e)
+    let r = std.simd.f32x8.select(a < s(1.0), small, large)
+    std.simd.f32x8.select(x < s(0.0), std.simd.f32x8.neg(r), r)
+}
+
+/// tanh, exact to about 1e-7 (absolute).
+@inline(always)
+pub fn tanh8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.max(std.simd.f32x8.min(x, s(9.0)), s(-9.0))
+    s(1.0) - s(2.0) / (exp8(x + x) + s(1.0))
+}
+
+@inline(always)
+priv fn gelu8(x: simd<f32, 8>) -> simd<f32, 8> { x * s(0.5) * (s(1.0) + erf8(x * s(0.7071067811865476))) }
+
+/// The gelu of `FastGelu`: with a tanh in place of the erf.
+@inline(always)
+priv fn fast_gelu8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let u = std.simd.f32x8.fma(x * x * x, s(0.044715), x) * s(0.7978845608028654)
+    x * s(0.5) * (s(1.0) + tanh8(u))
+}
+
+@inline(always)
+priv fn load_some(x: [f32], at: u64, n: u64) -> simd<f32, 8> {
+    let a: [f32; 8] = std.simd.f32x8.to_array(s(0.0))
+    for i in 0..n { a[i] = x[at + i] }
+    std.simd.f32x8.from_array(a)
+}
+
+@inline(always)
+priv fn store_some(v: simd<f32, 8>, mut x: [f32], at: u64, n: u64) {
+    let a = std.simd.f32x8.to_array(v)
+    for i in 0..n { x[at + i] = a[i] }
+}
+
+pub fn gelu(mut x: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= x.len() { std.simd.f32x8.store_slice(gelu8(std.simd.f32x8.load_slice(x, i)), mut x, i); i += 8 }
+    let left = x.len() - i
+    if left > 0 { store_some(gelu8(load_some(x, i, left)), mut x, i, left) }
+}
+
+pub fn fast_gelu(mut x: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= x.len() { std.simd.f32x8.store_slice(fast_gelu8(std.simd.f32x8.load_slice(x, i)), mut x, i); i += 8 }
+    let left = x.len() - i
+    if left > 0 { store_some(fast_gelu8(load_some(x, i, left)), mut x, i, left) }
+}
+
+pub fn tanh(mut x: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= x.len() { std.simd.f32x8.store_slice(tanh8(std.simd.f32x8.load_slice(x, i)), mut x, i); i += 8 }
+    let left = x.len() - i
+    if left > 0 { store_some(tanh8(load_some(x, i, left)), mut x, i, left) }
+}
+
+/// out[i] = gelu(gate[i]) * value[i]
+pub fn gated_gelu(gate: [f32], value: [f32], mut out: [f32]) requires gate.len() == out.len() && value.len() == out.len() {
+    let i: u64 = 0
+    while i + 8 <= out.len() {
+        std.simd.f32x8.store_slice(gelu8(std.simd.f32x8.load_slice(gate, i)) * std.simd.f32x8.load_slice(value, i), mut out, i)
+        i += 8
+    }
+    let left = out.len() - i
+    if left > 0 { store_some(gelu8(load_some(gate, i, left)) * load_some(value, i, left), mut out, i, left) }
+}
+
+/// Makes of a row its shares: e^x of each, over their sum.
+pub fn softmax(mut x: [f32]) {
+    let n = x.len()
+    if n == 0 { return () }
+    let top = s(-3.4e38)
+    let i: u64 = 0
+    while i + 8 <= n { top = std.simd.f32x8.max(top, std.simd.f32x8.load_slice(x, i)); i += 8 }
+    let most = std.simd.f32x8.reduce_max(top)
+    while i < n { most = std.f32.max(most, x[i]); i += 1 }
+    let m = s(most)
+    let sum = s(0.0)
+    i = 0
+    while i + 8 <= n {
+        let e = exp8(std.simd.f32x8.load_slice(x, i) - m)
+        sum = sum + e
+        std.simd.f32x8.store_slice(e, mut x, i)
+        i += 8
+    }
+    let total = std.simd.f32x8.reduce_add(sum)
+    let left = n - i
+    if left > 0 {
+        let e = exp8(load_some(x, i, left) - m)
+        store_some(e, mut x, i, left)
+        for k in i..n { total += x[k] }
+    }
+    scale(mut x, 1.0 / total)
+}
+
+pub fn scale(mut x: [f32], by: f32) {
+    let f = s(by)
+    let i: u64 = 0
+    while i + 8 <= x.len() { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i) * f, mut x, i); i += 8 }
+    while i < x.len() { x[i] = x[i] * by; i += 1 }
+}
+
+/// x += y
+pub fn add(mut x: [f32], y: [f32]) requires x.len() == y.len() {
+    let i: u64 = 0
+    while i + 8 <= x.len() { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i) + std.simd.f32x8.load_slice(y, i), mut x, i); i += 8 }
+    while i < x.len() { x[i] = x[i] + y[i]; i += 1 }
+}
+
+pub fn sum_of_squares(x: [f32]) -> f32 {
+    let t = s(0.0)
+    let i: u64 = 0
+    while i + 8 <= x.len() { let v = std.simd.f32x8.load_slice(x, i); t = std.simd.f32x8.fma(v, v, t); i += 8 }
+    let sum = std.simd.f32x8.reduce_add(t)
+    while i < x.len() { sum += x[i] * x[i]; i += 1 }
+    sum
+}
+
+/// One row: takes the mean away, divides by the spread, then `weight` and, when it is not empty, `bias`.
+pub fn layer_norm(mut x: [f32], weight: [f32], bias: [f32], tiny: f32) requires weight.len() == x.len() && (bias.len() == x.len() || bias.len() == 0) {
+    let n = x.len()
+    let t = s(0.0)
+    let i: u64 = 0
+    while i + 8 <= n { t = t + std.simd.f32x8.load_slice(x, i); i += 8 }
+    let sum = std.simd.f32x8.reduce_add(t)
+    while i < n { sum += x[i]; i += 1 }
+    let mean = sum / n.to_f32()
+    let (m, v) = (s(mean), s(0.0))
+    i = 0
+    while i + 8 <= n { let d = std.simd.f32x8.load_slice(x, i) - m; v = std.simd.f32x8.fma(d, d, v); i += 8 }
+    let spread = std.simd.f32x8.reduce_add(v)
+    while i < n { let d = x[i] - mean; spread += d * d; i += 1 }
+    let by = 1.0 / std.f32.sqrt(spread / n.to_f32() + tiny)
+    let b = s(by)
+    i = 0
+    let has = bias.len() == n
+    while i + 8 <= n {
+        let y = (std.simd.f32x8.load_slice(x, i) - m) * b * std.simd.f32x8.load_slice(weight, i)
+        std.simd.f32x8.store_slice(if has { y + std.simd.f32x8.load_slice(bias, i) } else { y }, mut x, i)
+        i += 8
+    }
+    while i < n { x[i] = (x[i] - mean) * by * weight[i] + (if has { bias[i] } else { 0.0 }); i += 1 }
+}
+
+pub fn copy(x: [f32], mut to: [f32]) requires x.len() == to.len() {
+    let i: u64 = 0
+    while i + 8 <= x.len() { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i), mut to, i); i += 8 }
+    while i < x.len() { to[i] = x[i]; i += 1 }
+}

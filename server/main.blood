@@ -1,0 +1,149 @@
+/// The wiring of the service: the models and where they are, what runs beside the calls, and the commands that are its own.
+/// The standard commands are in the library `command_line`.
+namespace embedder
+
+pub const NAME: str = "blood_embedder"
+pub const VERSION: str = "0.1.0"
+priv const ABOUT: str = "Turn texts into vectors, and rank, group and label them by what they mean"
+
+priv const OWN: str = "
+  embed TEXT ..             the vector of each text, a line of JSON for each
+  similarity TEXT TEXT      how near two texts are, up to 1
+  rank QUESTION TEXT ..     the texts, the best answer first
+  entities TEXT             names and private data in a text
+  language TEXT             in which language it is
+"
+
+/// Files that could not be fetched are tried again after so many seconds.
+priv const AGAIN_SECS: u64 = 600
+
+/// `COMMIT` is in `stamp.blood`, which `make` writes.
+priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
+
+/// What runs for each call.
+priv layer App(book: embedder.usage.Book, pid: u64): rpcbin.Handler needs { engine.Engine, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        provide { rpcbin.Caller.Is(who) } { provide { embedder.usage.Usage.Live(book) } {
+            provide {
+                embedder.admin.AdminApi.Live(pid), embedder.classify.ClassifyApi.Live, embedder.cluster.ClusterApi.Live, embedder.embed.EmbedApi.Live,
+                embedder.entities.EntitiesApi.Live, embedder.keywords.KeywordsApi.Live, embedder.similarity.SimilarityApi.Live,
+            } { rpc_dispatch(index, who, params)? }
+        } }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+}
+
+priv fn listen(all: engine.Models, book: embedder.usage.Book, server: rpcbin.Server, pid: u64, watch: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, tensor.Quick }
+{
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    provide { engine.Engine.Here(all) } { provide { App(book, pid) } { rpcbin.serve_until_told(server, bus, watch) } }
+}
+
+/// Beside the calls: the models that are not there yet.
+priv fn fetch(all: engine.Models) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    while all.fetch_all() > 0 { if (try std.tasks.sleep(std.time.millis(AGAIN_SECS.to_i64() * 1000))) is .Err(_) { return () } }
+}
+
+/// Beside the calls: models that nobody asks for leave the memory.
+priv fn tidy(all: engine.Models) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    while (try std.tasks.sleep(std.time.millis(60_000))) is .Ok(_) { let _ = all.close_idle(embedder.admin.IDLE_SECS * 1_000_000_000) }
+}
+
+/// Beside the calls: what was used goes to hero_db. hero_router starts at the same moment as we do, so it may take a while.
+priv fn keep_books(book: embedder.usage.Book, router: rpcbin.Peer) needs { std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+    let pause: i64 = 2
+    while true {
+        match (try embedder.settings.load(router, NAME)) {
+            .Ok(index) => {
+                if index is .Some(i) { book.write(i) }
+                return ()
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("$NAME: the settings cannot be read yet: ${e.text}")
+                if (try std.tasks.sleep(std.time.millis(pause * 1000))) is .Err(_) { return () }
+                pause = std.num.min(pause * 2, 60)
+            },
+        }
+    }
+}
+
+/// `--server`: serves until it is told to stop.
+priv fn serve(about: command_line.About) -> u8
+    needs { std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, tensor.Quick }
+{
+    let root = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME/models"
+    let router = rpcbin.router()
+    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: router.clone(), service: NAME, version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(NAME), carried: about.carried.clone() }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+        let all = engine.Models.new(root)
+        defer engine.Models.close(move all)
+        let book = embedder.usage.Book.new(NAME, router)
+        defer embedder.usage.Book.close(move book)
+        let watch = rpcbin.stop_signals()?
+        let pid = std.sys.Process.pid().to_u64()
+        let code: u8 = scope {
+            let fetching = fork { fetch(all) }
+            let tidying = fork { tidy(all) }
+            let writing = fork { keep_books(book, router) }
+            let code = listen(all, book, server, pid, watch)
+            // A download can take an hour, and nothing is lost when it stops here.
+            if all.progress().current != "" { std.sys.Process.exit(code) }
+            std.tasks.Task.cancel(move fetching)
+            std.tasks.Task.cancel(move tidying)
+            std.tasks.Task.cancel(move writing)
+            code
+        }
+        std.sys.Signals.close(move watch) ?? ()
+        code
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$NAME: $root: $kind"); 1 } }
+}
+
+/// The commands that are ours, to the server that runs.
+priv fn call(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio } {
+    if args.len() < 2 { return command_line.wrong_command(NAME) }
+    let texts = [args[i].clone() for i in 1..args.len()]
+    try {
+        let peer = command_line.connect(NAME)?
+        defer { command_line.disconnect(peer) ?? () }
+        match args[0] {
+            "embed" => {
+                let got = provide { embedder.embed.EmbedApi.Remote(peer) } { embedder.embed.EmbedApi.embed(embedder.embed.EmbedRequest { texts })? }
+                for v in got.embeddings { command_line.say(std.json.encode(v.values)) }
+            },
+            "similarity" => {
+                if texts.len() != 2 { return command_line.wrong_command(NAME) }
+                let got = provide { embedder.similarity.SimilarityApi.Remote(peer) } { embedder.similarity.SimilarityApi.similarity(embedder.similarity.SimilarityRequest { a: texts[0].clone(), b: texts[1].clone() })? }
+                command_line.say("${got.score}")
+            },
+            "rank" => {
+                let docs = [embedder.embed.RerankDoc { id: texts[i].clone(), text: texts[i].clone() } for i in 1..texts.len()]
+                let got = provide { embedder.embed.EmbedApi.Remote(peer) } { embedder.embed.EmbedApi.rerank(embedder.embed.RerankRequest { query: texts[0].clone(), docs })? }
+                for r in got.results { command_line.say("${r.score}\t${r.id}") }
+            },
+            "entities" => {
+                let got = provide { embedder.entities.EntitiesApi.Remote(peer) } { embedder.entities.EntitiesApi.extract_entities(texts[0])? }
+                for e in got.entities { command_line.say("${e.label}\t${e.text}\t${e.confidence}") }
+            },
+            "language" => {
+                let got = provide { embedder.classify.ClassifyApi.Remote(peer) } { embedder.classify.ClassifyApi.detect_language(texts[0])? }
+                command_line.say("${got.language}\t${got.confidence}")
+            },
+            _ => return command_line.wrong_command(NAME),
+        }
+        0
+    } catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln(text); 1 } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        // All of services/hero_provider_embedder is in this program: see gen/carried.blood.
+        let about = about(provide { Inside } { carried() })
+        // First the standard commands: none of them opens a model.
+        if command_line.standard(about, args) is .Some(code) { return code }
+        if args == ["--server"] { provide { std.sys.Signals.Live, tensor.Quick } { serve(about) } } else { call(args) }
+    }
+}

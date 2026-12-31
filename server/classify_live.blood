@@ -1,0 +1,76 @@
+/// What the domain `classify` does: which of the labels of the caller fits a text, and in which language it is.
+namespace embedder.classify
+
+priv fn units(labels: Vec<Label>) -> (u64, u64) {
+    let (bytes, n) = (0u64, 1u64)
+    for l in labels {
+        bytes += l.name.len() + l.description.len() + embedder.texts.bytes(l.examples)
+        n += 1 + l.examples.len()
+    }
+    (bytes, n)
+}
+
+/// How near the text is to each label: to the middle of its description and its examples.
+priv fn near(level: u64, text: str, labels: Vec<Label>) -> Vec<f32> needs { engine.Engine } fails { rpcbin.Fault } {
+    let all: Vec<str> = [text.clone()]
+    for l in labels {
+        all.push(l.description.clone())
+        for e in l.examples { all.push(e.clone()) }
+    }
+    let v = embedder.texts.embed(level, all)?.rows
+    let at: u64 = 1
+    let out: Vec<f32> = []
+    for l in labels {
+        let end = at + 1 + l.examples.len()
+        out.push(meaning.cosine(v[0], meaning.centre(v, [i for i in at..end])))
+        at = end
+    }
+    out
+}
+
+/// From -1..1 to 0..1.
+priv fn share(c: f32) -> f32 { std.num.clamp((c + 1.0) / 2.0, 0.0, 1.0) }
+
+priv fn ordered(labels: Vec<Label>, scores: Vec<f32>) -> Vec<Prediction> { [Prediction { label: labels[i].name.clone(), confidence: scores[i] } for i in meaning.ranked(scores)] }
+
+pub layer ClassifyApi.Live: ClassifyApi needs { engine.Engine, embedder.usage.Usage } {
+    fn classify(request: ClassifyRequest) -> ClassifyResult fails { rpcbin.Fault } {
+        let (bytes, n) = units(request.labels)
+        let call = embedder.usage.Usage.enter("classify.classify", request.text.len() + bytes, n, std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let out = ClassifyResult { predictions: [], model: embedder.texts.model_of(level).id }
+        if !request.labels.is_empty() {
+            let raw = near(level, request.text, request.labels)?
+            let scores = if request.multi_label { [share(c) for c in raw] } else { meaning.softmax(raw) }
+            out.predictions = [p.clone() for p in ordered(request.labels, scores) if p.confidence >= request.min_score]
+            if !request.multi_label { out.predictions.truncate(1) }
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+
+    fn intent(request: IntentRequest) -> IntentResult fails { rpcbin.Fault } {
+        let (bytes, n) = units(request.capabilities)
+        let call = embedder.usage.Usage.enter("classify.intent", request.text.len() + bytes, n, std.u64.MAX)?
+        let level = embedder.texts.level(request.quality)?
+        let out = IntentResult { model: embedder.texts.model_of(level).id }
+        if !request.capabilities.is_empty() {
+            let all = ordered(request.capabilities, [share(c) for c in near(level, request.text, request.capabilities)?])
+            out.confidence = all[0].confidence
+            out.margin = all[0].confidence - if all.len() > 1 { all[1].confidence } else { 0.0 }
+            out.accepted = out.confidence >= (request.min_score ?? 0.35) && out.margin >= (request.min_margin ?? 0.05)
+            if out.accepted { out.capability = all[0].label.clone() }
+            out.alternatives = [all[i].clone() for i in 1..all.len()]
+        }
+        embedder.usage.Usage.done(call)
+        out
+    }
+
+    fn detect_language(text: str) -> LanguageResult fails { rpcbin.Fault } {
+        let call = embedder.usage.Usage.enter("classify.detect_language", text.len(), 1, std.u64.MAX)?
+        let all = language.detect(text, 3)
+        embedder.usage.Usage.done(call)
+        if all.is_empty() { return LanguageResult {} }
+        LanguageResult { language: all[0].code.clone(), confidence: all[0].sure.to_f32(), alternatives: [Prediction { label: all[i].code.clone(), confidence: all[i].sure.to_f32() } for i in 1..all.len()] }
+    }
+}

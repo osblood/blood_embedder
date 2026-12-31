@@ -1,0 +1,85 @@
+/// Choosing the words and phrases that say what a text is about.
+namespace meaning
+
+const MOST: u64 = 200
+
+const COMMON: [str; 64] = [
+    "the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "for", "with", "at", "by", "from", "as", "is", "are", "was", "were", "be", "been",
+    "being", "it", "its", "this", "that", "these", "those", "i", "you", "he", "she", "we", "they", "my", "your", "our", "their", "me", "not", "no",
+    "do", "does", "did", "so", "if", "then", "than", "too", "very", "can", "will", "just", "about", "into", "over", "how", "what", "when", "where",
+    "which", "who", "whom",
+]
+
+/// The longest phrase that is looked for, for what a caller asked.
+pub fn phrase_length(asked: u64) -> u64 { if asked == 0 { 2 } else { std.num.min(asked, 5) } }
+
+priv fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, at) = (0u64, 0u64)
+    let bytes: [u8] = text
+    for c in std.text.chars(text) {
+        let end = at + std.text.scalar_len(bytes[at])
+        if !std.text.is_alphanumeric(c) {
+            if from < at { out.push(text[from..at].lower()) }
+            from = end
+        }
+        at = end
+    }
+    if from < at { out.push(text[from..at].lower()) }
+    out
+}
+
+priv fn is_common(w: str) -> bool {
+    for c in COMMON { if c == w { return true } }
+    false
+}
+
+priv fn is_number(w: str) -> bool {
+    for c in std.text.chars(w) { if std.text.is_alphabetic(c) { return false } }
+    true
+}
+
+/// The phrases of up to `length` words that could be a keyword, each once, the shortest first.
+pub fn phrases(text: str, length: u64) -> Vec<str> {
+    let all = words(text)
+    let common = [is_common(w) for w in all]
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for n in 1..length + 1 {
+        if all.len() < n { break }
+        for i in 0..all.len() - n + 1 {
+            let useful = false
+            for k in i..i + n { if !common[k] { useful = true } }
+            if !useful || (n == 1 && (all[i].len() < 3 || is_number(all[i]))) { continue }
+            let phrase = all[i].clone()
+            for k in i + 1..i + n { phrase = "$phrase ${all[k]}" }
+            if seen.contains(phrase) { continue }
+            seen.insert(phrase.clone())
+            out.push(phrase)
+            if out.len() == MOST { return out }
+        }
+    }
+    out
+}
+
+/// Up to `k` of them that fit the text well and are not all the same: `spread` 0 looks only at how well they fit, 1 only at
+/// how much they differ from those that are chosen.
+pub fn choose(all: Vec<Vec<f32>>, fit: Vec<f32>, k: u64, spread: f32) -> Vec<u64> {
+    let chosen: Vec<u64> = []
+    let left = [i for i in 0..all.len()]
+    // How much each looks like the nearest of the chosen ones.
+    let like: Vec<f32> = Vec.filled(all.len(), 0.0)
+    while chosen.len() < k && !left.is_empty() {
+        let (best, most) = (0u64, -std.f32.INFINITY)
+        for at in 0..left.len() {
+            let i = left[at]
+            let score = (1.0 - spread) * fit[i] - spread * like[i]
+            if score > most { most = score; best = at }
+        }
+        let new = left[best]
+        chosen.push(new)
+        left = [i for i in left if i != new]
+        for i in left { like[i] = std.num.max(like[i], cosine(all[i], all[new])) }
+    }
+    chosen
+}
