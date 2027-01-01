@@ -6,7 +6,7 @@
 
 ## Quick start
 
-Linux with a processor that has AVX2, and [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
+Linux with a processor that has AVX2, or a Mac with Apple silicon, where it builds and passes its tests but was not measured. And [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
 
 ```bash
 make run                         # builds, installs ~/hero/bin/hembed, and starts it under hero_proc

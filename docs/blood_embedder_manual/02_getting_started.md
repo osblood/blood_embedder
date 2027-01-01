@@ -4,7 +4,7 @@ You can build, start, and test Blood Embedder in under five minutes. Once the da
 
 ## Prerequisites
 
-- **Platform:** Linux with an AVX2-capable CPU (AVX-512 VNNI accelerates 8-bit models automatically when present).
+- **Platform:** Linux with an AVX2-capable CPU (AVX-512 VNNI accelerates 8-bit models automatically when present). It also builds and passes its tests on a Mac with Apple silicon; its speed there was not measured.
 - **Disk space:** Approximately **3 GB** under `~/hero/var/blood_embedder/models` for all ten SHA-256-pinned models.
 - **Hero environment:** `hero_router` and `hero_proc` running locally, with `blood_lib` checked out beside `blood_embedder`.
 

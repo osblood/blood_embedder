@@ -2,6 +2,8 @@
 
 **Blood Embedder** turns text into numerical vectors and extracts structured meaning locally on your machine — with no cloud calls, no external runtime libraries, and full vector compatibility with Hero's Rust `hero_provider_embedder`.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hembed` is one of them.
+
 The service runs as **`blood_embedder`**, controlled by the single 2.5 MB executable **`hembed`**. It implements all **21 RPC methods across 7 domains**, **OpenAI-compatible web addresses** (through `hproxy`), a **command-line interface**, and an interactive **Hero Navigator (`hnav`) desktop app**.
 
 <!-- mdbooklet:image width="100%" align="center" caption="Blood Embedder Status dashboard in Hero Navigator showing healthy readiness, 7 model files on disk, active loaded embedder, and memory usage" -->
