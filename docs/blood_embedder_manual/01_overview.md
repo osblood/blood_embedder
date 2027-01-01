@@ -1,65 +1,71 @@
 # Overview & Capabilities
 
-**Blood Embedder** turns text into numerical vectors and extracts structured meaning locally on your machine — with no cloud calls, no external runtime libraries, and full vector compatibility with Hero's Rust `hero_provider_embedder`.
+**`hembed` turns a text into numbers by what it means, so that a computer can see that a parka is a warm coat.** It does that on your own machine, with small AI models.
 
 > **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hembed` is one of them.
 
-The service runs as **`blood_embedder`**, controlled by the single 2.5 MB executable **`hembed`**. It implements all **21 RPC methods across 7 domains**, **OpenAI-compatible web addresses** (through `hproxy`), a **command-line interface**, and an interactive **Hero Navigator (`hnav`) desktop app**.
+## Why we made it
+
+A computer compares letters. You search for "warm coat", and the page about a parka does not come up: it has no word in common with your question.
+
+An AI model can help. It gives each text a place, as on a map: two texts about winter clothes lie side by side, and a tax form lies far away. That place is a row of some hundreds of numbers. The row is called a **vector**, and making it is called **embedding**. Our service in Rust needs ONNX Runtime, a library that you have to install. This one needs no library, and your texts do not have to go to a company.
+
+## What it does
+
+- **Search by meaning.** You ask in your own words, and find the page that answers it.
+- **Put the best on top.** A second model reads your question beside each page that was found, and sorts them again.
+- **Compare.** How much do these two texts say the same?
+- **Sort into boxes.** Is this letter a complaint, a question or an order?
+- **Make heaps.** Put a thousand answers together by subject, and find what is there twice.
+- **Pull out names, private data and the words that matter most.**
+- **See the language** of a text.
+
+The window **Embedder** shows how it is doing, and has a place to play with your own texts:
 
 <!-- mdbooklet:image width="100%" align="center" caption="Blood Embedder Status dashboard in Hero Navigator showing healthy readiness, 7 model files on disk, active loaded embedder, and memory usage" -->
 ![Blood Embedder Status dashboard](./img/01_status.png)
 
-## Why Use Blood Embedder
+## How it fits together
 
-- **100% local and private:** Every embedding, rerank, classification, keyword extraction, and PII scan runs on your own processor. No text leaves your Hero node.
-- **Zero external runtime dependencies:** Unlike the Rust service (which requires `libonnxruntime.so`), `hembed` includes a purpose-built Blood inference engine that reads the exact same pinned ONNX model files directly.
-- **Drop-in vector compatibility:** Vectors produced by quality levels 1, 2, 3, 4, 6, and `embed_long` match the Rust `hero_provider_embedder` service (cosine similarity 0.9998–1.0000), so indexes built with one can be queried by the other.
-- **Fast on-demand memory management:** Models open lazily on first use in **20–350 ms** and automatically unload after **300 seconds** (5 minutes) of inactivity.
-- **OpenAI API ready:** Any tool or `hero_router` AI connection that speaks `/v1/embeddings` or `/v1/rerank` can point directly at `service:blood_embedder/rpc_bin`.
+<!-- mdbooklet:image width="100%" align="center" caption="A text goes in, numbers come back, and the models are on your own disk" -->
+![Services, a window and apps made for OpenAI send a text to hembed, which reads AI models from disk and gives numbers back](svg/parts.svg)
 
-## The Seven Service Domains
+1. Services and the command `hembed` ask it straight, over a socket. Agents and the window come through the router.
+2. Apps that were made for the embeddings of OpenAI come over the web, when you open a door for them in `hproxy`. They get an answer in the form that they know.
+3. `hembed` opens the right model from your disk, calculates, and gives the numbers back. A model that nobody uses for five minutes leaves the memory again.
+4. It writes down how much was used, and not what you sent.
+5. **It does not keep the numbers.** Who asked puts them in a database such as [hdb](https://bloodos.twin.tf/apps/hdb/), which finds what is near.
 
-Blood Embedder organizes its 21 methods into seven clean domains, all sharing the `hero_provider_embedder` contract:
-
-<!-- mdbooklet:avoid-break-start -->
-| Domain | Methods | What It Solves |
-|---|---|---|
-| `embed` | `embed`, `embed_packed`, `embed_long`, `rerank` | Dense vectors, compact quantized vectors, 8,192-token long documents, and cross-encoder reranking |
-| `similarity` | `similarity`, `nearest`, `similarity_matrix`, `cache_match` | Pairwise scoring, top-k retrieval, N×N similarity matrices, and semantic cache hits |
-| `classify` | `classify`, `intent`, `detect_language` | Zero-shot multi-class labeling, margin-gated intent routing, and fast trigram language ID |
-| `cluster` | `cluster`, `deduplicate` | K-means, agglomerative, and DBSCAN clustering plus near-duplicate grouping |
-| `keywords` | `keywords` | KeyBERT-style salient keyphrase extraction with configurable n-grams and MMR diversity |
-| `entities` | `extract_entities` | Named-entity recognition (NER) and personally identifiable information (PII) span detection |
-| `admin` | `health`, `system_ping`, `models_list`, `status`, `mem_info`, `ort_info` | Health probes, download progress, model states, and memory inspection |
-<!-- mdbooklet:avoid-break-end -->
-
-<!-- mdbooklet:page-break -->
-
-## Built-In Model Suite
-
-Ten SHA-256-pinned ONNX models cover everything from ultra-fast multilingual search to 8,192-token long-context encoding and PII redaction. You can inspect every model's status and disk footprint directly in the **Models** view of the Embedder app.
+There are ten models. The one that it uses by default is small, and knows many languages. The window shows them all, and [this table](04_architecture.md) says what each is for:
 
 <!-- mdbooklet:image width="100%" align="center" caption="Models screen listing quality levels (loaded vs. unloaded), call counts, idle timers, and verified ONNX model files on disk" -->
 ![Blood Embedder Models screen](./img/02_models.png)
 
-<!-- mdbooklet:avoid-break-start -->
-| Quality / Task | Model ID | Precision | Dims | Context | Best For |
-|---|---|---|--:|--:|---|
-| **6 (Default)** | `bekko-a8m` | FP32 | 384 | 1,024 | Fast multilingual embeddings and search |
-| **1 (Fast)** | `bge-small-q1` | INT8/FP16 | 384 | 128 | Ultra-fast short English snippets |
-| **2 (Balanced)** | `bge-small-q2` | FP32 | 384 | 256 | Balanced English (`text-embedding-3-small`) |
-| **3 (Quality)** | `bge-base-q3` | INT8/FP16 | 768 | 256 | Higher-accuracy English retrieval |
-| **4 (Best)** | `bge-base-q4` | FP32 | 768 | 512 | Best English (`text-embedding-3-large`) |
-| **5 (Multilingual)** | `gte-multilingual-base` | INT8 | 768 | 1,024 | High-accuracy search across 70+ languages |
-| `embed_long` | `modernbert-embed-long` | FP32 | 768 | 8,192 | Long articles, contracts, and manuals |
-| `rerank` | `gte-multilingual-reranker-base` | INT8 | Score | 1,024 | Precision passage ranking for RAG |
-| `extract_entities` | `bert-base-ner` + `deberta-ai4privacy` | FP32 | Labels | 512 | People, organizations, locations, and PII |
-<!-- mdbooklet:avoid-break-end -->
+## What makes it different
 
-## How to Read This Manual
+- **Your texts stay on your machine.** The models run there. The internet is needed only to fetch them.
+- **No library to install.** It is one app of 2.5 MB, with an engine of our own that reads the model files as they are.
+- **The same numbers as our Rust service, for most models.** What you stored with one can be searched with the other. Level 5, the model for 70 languages, is the exception: store those texts again.
+- **More questions in a second than the Rust one.** One caller got 677 answers in a second, and 439 in Rust. With 8 callers it was 1,606 and 500. We measured that on 31 December 2026, in containers on a Ryzen 7 7700, while other work ran. That work slowed the Rust one more.
 
-- Start with [Getting Started & 5-Minute Walkthrough](./02_getting_started.md) to launch the service, open the interactive `hnav` Playground, and run your first calls.
-- Explore the [Feature Guides](./03_feature_guides/01_embeddings_and_reranking.md) for practical recipes across all seven domains.
-- Check [Architecture & Performance](./04_architecture.md) for internal design, Rust compatibility notes, and benchmark results.
-- Keep [CLI, Endpoints & Service Operations](./05_cli_and_operations.md) handy for day-to-day commands, OpenAI REST wiring, and rate limits.
-- Refer to **Service Schemas** at the end of this manual for automatically generated SVG diagrams of every RPC method and type.
+**ONNX Runtime can do more.** It runs models of many kinds. Our engine knows the six forms that these ten models have, and a model of another kind needs new code. The arithmetic itself is about as fast in both.
+
+## How far it is
+
+- **It works:** all 21 methods are written. In a comparison of 1,267 calls with the Rust one, 57 had another answer, each for a reason that we know.
+- **On Linux it needs a processor with AVX2,** a set of fast instructions. On a Mac with Apple silicon it passes its tests, but its speed was not measured there.
+- **The first start fetches about 3 GB** of models. It answers with each model as soon as that is there.
+- **With all ten models in use it takes about 2.5 GB of memory of its own,** and more when you count the parts of the files that Linux can take back.
+
+## Where to go
+
+| You want to | Read |
+|---|---|
+| start it, and try it in the window | [Getting Started](02_getting_started.md) |
+| choose a model, and search | [Embeddings, Packed Vectors & Reranking](03_feature_guides/01_embeddings_and_reranking.md) |
+| compare texts, or sort them into boxes | [Similarity, Classification & Language Detection](03_feature_guides/02_similarity_and_classification.md) |
+| make heaps, find names and private data | [Clustering, Keywords & Entity Extraction](03_feature_guides/03_clustering_keywords_and_entities.md) |
+| know how it works, all models and all numbers | [Architecture & Performance](04_architecture.md) |
+| look up a command, set limits, repair it | [CLI, Endpoints & Service Operations](05_cli_and_operations.md) |
+
+At the end of this manual each method is drawn from its schema.
