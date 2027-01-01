@@ -14,6 +14,8 @@ state mode: string = "embed"
 state text: string = "The quick brown fox"
 state other: string = "A fast auburn fox"
 state labels: [string] = ["animal", "vehicle", "food"]
+# What a label means, where that says more than its name.
+state means: [{label: string, text: string}] = []
 state quality: int = 6
 
 state vec: [number] = []
@@ -40,7 +42,10 @@ action run_compare = call blood_embedder.similarity.similarity(request={a=text, 
         set ran = true
     on err: toast error err.message
 
-action run_classify = call blood_embedder.classify.classify(request={text=text, labels=labels.map(l, {name=l, description="", examples=labels.slice(0, 0)}), min_score=0.0, multi_label=false, quality=quality})
+fn meaning(l: string, all: [{label: string, text: string}]) -> string = all.filter(m, m.label == l).map(m, m.text).first().orValue("")
+
+# The embedder scores the description and never reads the name, so a label without one sends its name.
+action run_classify = call blood_embedder.classify.classify(request={text=text, labels=labels.map(l, {name=l, description=(meaning(l, means).trim() == "" ? l : meaning(l, means).trim()), examples=labels.slice(0, 0)}), min_score=0.0, multi_label=false, quality=quality})
     on ok
         set preds = result.predictions.map(p, {label=p.label, confidence=p.confidence})
         set model = result.model
@@ -85,6 +90,10 @@ EmFrame "playground"
             if mode == "classify"
                 Field label="Labels" hint="Press Enter to add one"
                     TagInput value<=>labels
+                for l in labels key l max 20
+                    Field label=("What “" + l + "” means (optional)")
+                        TextInput value=meaning(l, means) placeholder=("The embedder compares with the word “" + l + "”")
+                            on input: set means = means.filter(m, m.label != l) + [{label=l, text=value}]
             Row gap=2
                 Button "Run" icon="play" tone=primary busy=running busylabel="Running…" disabled=running
                     on click: go_run()

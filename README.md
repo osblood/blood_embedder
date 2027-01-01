@@ -64,7 +64,7 @@ hnav --app blood_embedder/embedder                                    # from the
 hnav --app services/hero_provider_embedder/happs2/embedder            # from this folder, while you change it
 ```
 
-They came from `hero_provider_embedder` and are ours now: change them in `happs2`, then `make screens` copies them to `happs`, for the Rust Navigator. `make contract` leaves them alone.
+They came from `hero_provider_embedder` and are ours now: change them in `happs2`. `make contract` leaves them alone.
 
 ## Settings
 
