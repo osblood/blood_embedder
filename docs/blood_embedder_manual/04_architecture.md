@@ -26,6 +26,40 @@ Every component lives inside one executable (`hembed`, 2.5 MB) with zero externa
   - server/ (7 domains, 21 methods, usage & limits)
 ```
 
+### The Seven Service Domains
+
+Blood Embedder organizes its 21 methods into seven clean domains, all sharing the `hero_provider_embedder` contract:
+
+<!-- mdbooklet:avoid-break-start -->
+| Domain | Methods | What It Solves |
+|---|---|---|
+| `embed` | `embed`, `embed_packed`, `embed_long`, `rerank` | Dense vectors, compact quantized vectors, 8,192-token long documents, and cross-encoder reranking |
+| `similarity` | `similarity`, `nearest`, `similarity_matrix`, `cache_match` | Pairwise scoring, top-k retrieval, N×N similarity matrices, and semantic cache hits |
+| `classify` | `classify`, `intent`, `detect_language` | Zero-shot multi-class labeling, margin-gated intent routing, and fast trigram language ID |
+| `cluster` | `cluster`, `deduplicate` | K-means, agglomerative, and DBSCAN clustering plus near-duplicate grouping |
+| `keywords` | `keywords` | KeyBERT-style salient keyphrase extraction with configurable n-grams and MMR diversity |
+| `entities` | `extract_entities` | Named-entity recognition (NER) and personally identifiable information (PII) span detection |
+| `admin` | `health`, `system_ping`, `models_list`, `status`, `mem_info`, `ort_info` | Health probes, download progress, model states, and memory inspection |
+<!-- mdbooklet:avoid-break-end -->
+
+### Built-In Model Suite
+
+Ten SHA-256-pinned ONNX models, at the quality levels and for the tasks below.
+
+<!-- mdbooklet:avoid-break-start -->
+| Quality / Task | Model ID | Precision | Dims | Context | Best For |
+|---|---|---|--:|--:|---|
+| **6 (Default)** | `bekko-a8m` | FP32 | 384 | 1,024 | Fast multilingual embeddings and search |
+| **1 (Fast)** | `bge-small-q1` | INT8/FP16 | 384 | 128 | Ultra-fast short English snippets |
+| **2 (Balanced)** | `bge-small-q2` | FP32 | 384 | 256 | Balanced English (`text-embedding-3-small`) |
+| **3 (Quality)** | `bge-base-q3` | INT8/FP16 | 768 | 256 | Higher-accuracy English retrieval |
+| **4 (Best)** | `bge-base-q4` | FP32 | 768 | 512 | Best English (`text-embedding-3-large`) |
+| **5 (Multilingual)** | `gte-multilingual-base` | INT8 | 768 | 1,024 | High-accuracy search across 70+ languages |
+| `embed_long` | `modernbert-embed-long` | FP32 | 768 | 8,192 | Long articles, contracts, and manuals |
+| `rerank` | `gte-multilingual-reranker-base` | INT8 | Score | 1,024 | Precision passage ranking for RAG |
+| `extract_entities` | `bert-base-ner` + `deberta-ai4privacy` | FP32 | Labels | 512 | People, organizations, locations, and PII |
+<!-- mdbooklet:avoid-break-end -->
+
 ### Why a Custom In-Process Engine
 
 - **No `libonnxruntime.so` dependency:** One self-contained 2.5 MB binary replaces a 22 MB Rust binary plus ONNX Runtime shared libraries.
@@ -88,7 +122,7 @@ data = [1, 60, 2491, 2953]
 
 ## Compatibility Notes with Rust `hero_provider_embedder`
 
-Across 1,137 compatibility test calls covering all 21 methods, error codes, entity spans, and vectors match closely, with a few deliberate improvements to note:
+Across 1,267 compatibility test calls covering all 21 methods, error codes, entity spans, and vectors match closely, with a few deliberate improvements to note:
 
 - **Levels 2, 4, 6, and `embed_long` (FP32):** Exact match (`1.0000000` cosine similarity across 469 tested pairs).
 - **Levels 1 and 3 (16-bit weights):** Computed in FP32 from the exact same weights (`0.99982`–`0.99998` cosine).
