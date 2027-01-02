@@ -67,3 +67,16 @@ test "a call holds the service up until its use is written down, and not at all 
         assert call(b, box, 1, 1) == 0 && b.unwritten() == 0
     }
 }
+
+test "one for many Heroes: all may use it up to a size, and nobody is an admin" {
+    provide { std.sys.Host } {
+        let b = Book.new("test_embedder", rpcbin.router(), true)
+        defer Book.close(move b)
+        b.write_nothing()
+        for _ in 0..200 { assert call(b, embedder.guest(), 4_194_304, 1000) == 0 }
+        assert call(b, embedder.guest(), 4_194_305, 1) == 413
+        assert call(b, embedder.guest(), 1, 1001) == 413
+        assert b.unwritten() == 0
+        assert !embedder.guest().admin && !embedder.guest().box
+    }
+}

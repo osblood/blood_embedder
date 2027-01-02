@@ -67,6 +67,19 @@ curl -s https://embedder.example.org/v1/embeddings \
   -d '{"model": "bekko-a8m", "input": ["Hello world"]}'
 ```
 
+## Once for All Heroes of a Machine
+
+The embedder keeps nothing of its callers: texts come in, vectors go out. On its disk are only the models, which are the same for everybody. So one can serve all Heroes of a machine. That saves each of them 3.3 GB of models, and the memory to run them.
+
+Started with **`HERO_SHARED=on`** it works for callers of whom it cannot know who they are:
+
+- **Who reaches the socket may use it.** It asks no router who is calling.
+- **Nobody is an administrator.** `admin.status` and everything else for administrators is refused; `admin.health` answers.
+- **A call is at most 4 MB**, and has a greatest number of texts.
+- **No use is counted**, and the daily limits below do not hold. There is no limit for each Hero yet.
+
+You do not set this by hand. The flow `hero_share` of the System SAL starts it in a container of its own, and `hero_make` with `shared=["blood_embedder"]` puts its socket in a Hero at the usual place, `sockets/local/blood_embedder`. See *Heroes in containers* in the manual of blood_system_sal.
+
 ## Model Storage & Integrity Verification
 
 All model checkpoints live in `~/hero/var/blood_embedder/models` (or `$PATH_VAR/blood_embedder/models` when `PATH_VAR` is set).

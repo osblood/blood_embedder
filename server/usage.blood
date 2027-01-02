@@ -7,6 +7,8 @@ namespace embedder.usage
 /// The most texts in a method whose work grows with their square, for a caller with limits.
 pub const MOST_GROUPED: u64 = 1000
 pub const MOST_CELLS: u64 = 2000
+/// The most bytes in one call to a service that many Heroes share.
+priv const MOST_SHARED: u64 = 4_194_304
 
 priv const SECOND: u64 = 1_000_000_000
 /// The rows are read again after 2 seconds; after a minute without an answer nobody with limits is served.
@@ -40,6 +42,8 @@ pub struct Book {
     priv going: std.sync.Atomic<u64>
     /// There is no database for it: nothing is kept.
     priv off: std.sync.Atomic<bool>
+    /// One service for many Heroes, without a router: a call has a largest size, and nothing is counted.
+    priv shared: bool
 }
 
 pub shareable service Usage {
@@ -58,11 +62,11 @@ priv fn units() -> Vec<limits.Unit> {
     ]
 }
 
-pub fn Book.new(name: str, router: rpcbin.Peer) -> Book {
+pub fn Book.new(name: str, router: rpcbin.Peer, shared: bool = false) -> Book {
     Book {
         name: name.clone(), router: router.clone(), known: std.sync.Mutex.new(Known { rows: limits.read("EMBEDDER", units(), []), read_at: 0, tried_at: 0 }),
         counters: std.sync.Mutex.new(limits.Counters.new()), waiting: std.sync.Mutex.new([]), dropped: std.sync.Atomic.new(0u64),
-        going: std.sync.Atomic.new(0u64), off: std.sync.Atomic.new(false),
+        going: std.sync.Atomic.new(0u64), off: std.sync.Atomic.new(false), shared,
     }
 }
 
@@ -124,6 +128,10 @@ priv fn ask_rows(router: rpcbin.Peer, name: str) -> Vec<(str, str)> needs { std.
 
 pub layer Usage.Live(b: Book, visitors: bool): Usage needs { rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     fn enter(method: str, bytes: u64, units: u64, most: u64) -> Ticket fails { rpcbin.Fault } {
+        if b.shared {
+            if units > most || bytes > MOST_SHARED { fail rpcbin.Fault { status: 1, code: 413, text: "a call to this shared service takes at most $MOST_SHARED bytes, and ${method.split(".")[1]} at most $most texts" } }
+            return Ticket { caller: "shared", class: "shared", group: "", method: method.clone(), units, totals: false, at: 0 }
+        }
         let (caller, class, limited) = named(rpcbin.Caller.who(), visitors)?
         let at = std.sys.Clock.wall().ns / 1_000_000
         // An admin by a key is in the totals of the day, as every caller with limits is.
