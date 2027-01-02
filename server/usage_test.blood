@@ -54,3 +54,16 @@ test "when the limits were not read for a minute, only this Hero and its admins 
         assert call(b, session("", true, false, false), 1, 1) == 0
     }
 }
+
+test "a call holds the service up until its use is written down, and not at all without a database" {
+    provide { std.sys.Host } {
+        let b = Book.new("test_embedder", rpcbin.router())
+        defer Book.close(move b)
+        let box = session("", true, false, false)
+        assert b.unwritten() == 0
+        assert call(b, box, 1, 1) == 0 && b.unwritten() == 1
+        b.write_nothing()
+        assert b.unwritten() == 0
+        assert call(b, box, 1, 1) == 0 && b.unwritten() == 0
+    }
+}

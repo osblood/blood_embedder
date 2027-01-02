@@ -36,6 +36,10 @@ pub struct Book {
     priv counters: std.sync.Mutex<limits.Counters>
     priv waiting: std.sync.Mutex<Vec<Ticket>>
     priv dropped: std.sync.Atomic<u64>
+    /// What is on its way to hero_db.
+    priv going: std.sync.Atomic<u64>
+    /// There is no database for it: nothing is kept.
+    priv off: std.sync.Atomic<bool>
 }
 
 pub shareable service Usage {
@@ -58,6 +62,7 @@ pub fn Book.new(name: str, router: rpcbin.Peer) -> Book {
     Book {
         name: name.clone(), router: router.clone(), known: std.sync.Mutex.new(Known { rows: limits.read("EMBEDDER", units(), []), read_at: 0, tried_at: 0 }),
         counters: std.sync.Mutex.new(limits.Counters.new()), waiting: std.sync.Mutex.new([]), dropped: std.sync.Atomic.new(0u64),
+        going: std.sync.Atomic.new(0u64), off: std.sync.Atomic.new(false),
     }
 }
 
@@ -136,6 +141,7 @@ pub layer Usage.Live(b: Book, visitors: bool): Usage needs { rpcbin.Caller, std.
         }
     }
     fn done(t: Ticket) {
+        if b.off.load(.Acquire) { return }
         let kept = b.waiting.with { mut w => if w.len() < QUEUE { w.push(t.clone()); true } else { false } }
         if !kept { let _ = b.dropped.fetch_add(1, .Relaxed) }
     }
@@ -145,6 +151,15 @@ pub layer Usage.Live(b: Book, visitors: bool): Usage needs { rpcbin.Caller, std.
         let now = std.sys.Clock.now()
         b.known.with { mut k => Health { warnings: k.rows.warnings.clone(), errors: k.rows.errors.clone(), age_ms: if !read && k.read_at == 0 { -1 } else { ((now - k.read_at) / 1_000_000).to_i64() } } }
     }
+}
+
+/// The calls of which the use is not written down yet.
+pub fn Book.unwritten(b: Book) -> u64 { if b.off.load(.Acquire) { 0 } else { b.waiting.with { mut w => w.len() + b.going.load(.Acquire) } } }
+
+/// There is no database for what is used: from here on it is not kept.
+pub fn Book.write_nothing(b: Book) {
+    b.off.store(true, .Release)
+    b.waiting.with { mut w => w.clear() }
 }
 
 /// What one call is in the stream.
@@ -162,7 +177,7 @@ pub fn Book.write(b: Book, index: u32) needs { std.sys.Net, std.sys.Stdio, std.t
     let fields: Set<str> = Set.new()
     let today = ""
     while (try std.tasks.sleep(std.time.millis(1000))) is .Ok(_) {
-        let all: Vec<Ticket> = b.waiting.with { mut w => { std.mem.take(mut w) } }
+        let all: Vec<Ticket> = b.waiting.with { mut w => b.going.store(w.len(), .Release); std.mem.take(mut w) }
         if all.is_empty() { continue }
         try {
             let peer = embedder.settings.enter(b.router, b.name, "hero_db")?
@@ -201,5 +216,6 @@ pub fn Book.write(b: Book, index: u32) needs { std.sys.Net, std.sys.Stdio, std.t
             if !told { std.sys.Stdio.eprintln("${b.name}: what was used does not reach hero_db: $text") }
             told = true
         } }
+        b.going.store(0, .Release)
     }
 }
